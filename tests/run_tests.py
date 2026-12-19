@@ -465,7 +465,8 @@ _dg.etat = {"reseau": {"ip": "192.168.1.5", "cidr": "192.168.1.5/24", "passerell
 _dg.choix = {"appareils": {}, "bssid": {}}
 _dg._deduire()
 _r = _dg.enregistrer_choix({"appareils": {"ip:192.168.1.11": {"role": "repeteur", "nom": "  Répéteur buanderie  "}, "x": {"role": "pirate"}}})
-ok(_dg.choix["appareils"] == {"ip:192.168.1.11": {"role": "repeteur", "nom": "Répéteur buanderie"}}, "réseau : choix enregistrés (rôle inconnu ignoré, nom nettoyé)")
+ok(_dg.choix["appareils"] == {"ip:192.168.1.11": {"role": "repeteur", "nom": "Répéteur buanderie", "mac": "50:c7:bf:22:22:22"}},
+   "réseau : choix enregistrés (rôle inconnu ignoré, nom nettoyé, MAC du répéteur retenue)")
 _dg.enregistrer_choix({"appareils": {"ip:192.168.1.11": {"role": "", "nom": ""}}})
 ok("ip:192.168.1.11" not in _dg.choix["appareils"], "réseau : rôle « auto » et nom vide = retour au choix automatique")
 _dg.enregistrer_choix({"appareils": {"ip:192.168.1.11": {"role": "repeteur", "nom": "Répéteur buanderie"}}, "bssid": {"AA:BB:CC:00:00:02": {"ap": "aa:bb:cc:00:00:01"}}})
@@ -513,10 +514,37 @@ def _evs(pannes):
     m = {k: {"pannes": [list(x) for x in v]} for k, v in pannes.items()}
     return [(e["nature"], e["appareils"]) for e in reseau.evenements(m, _cibE, 9000)]
 ok(_evs({"c": [(100, 200)], "d": [(110, 200)]}) == [("plusieurs", ["C", "D"])]
-   and _evs({"a": [(100, 200)], "b": [(110, 200)]})[0][0] == "wifi"
+   and _evs({"a": [(100, 200)], "b": [(110, 200)]})[0][0] == "plusieurs"
    and _evs({"a": [(100, 200)], "c": [(105, 200)], "d": [(110, 200)]})[0][0] == "wifi"
    and _evs({"internet": [(100, 200)], "c": [(110, 200)]}) == [("seul", ["C"])],
-   "réseau : « Wi-Fi général » seulement avec 2 points d'accès ou 3 appareils ; deux appareils = « peut-être un hasard »")
+   "réseau : « Wi-Fi général » seulement à partir de 3 appareils ; deux appareils (même sur deux points d'accès) = « peut-être un hasard »")
+
+# balayage par paquets : seules les adresses du paquet sont lues ; un appareil qui répond à nos pings reste présent
+_tables = iter([{"192.168.1.70": "68:15:79:00:00:01", "192.168.1.9": "aa:aa:aa:aa:aa:09"},           # avant (entrées anciennes)
+                {"192.168.1.2": "aa:aa:aa:aa:aa:02", "192.168.1.200": "aa:aa:aa:aa:aa:c8"},          # après le paquet 1 (.1–.128)
+                {"192.168.1.200": "aa:aa:aa:aa:aa:c8", "192.168.1.130": "aa:aa:aa:aa:aa:82"}])      # après le paquet 2 (.129–.254)
+_env = []
+_bal = reseau.balayer("192.168.1.5/24", lire=lambda: next(_tables), envoyer=_env.append, dormir=lambda s: None,
+                      vivants={"192.168.1.70": _time.time() - 20, "192.168.1.9": _time.time() - 900})
+ok(_bal == {"192.168.1.2": "aa:aa:aa:aa:aa:02", "192.168.1.200": "aa:aa:aa:aa:aa:c8", "192.168.1.130": "aa:aa:aa:aa:aa:82",
+            "192.168.1.70": "68:15:79:00:00:01"} and len(_env) == 254,
+   "réseau : balayage par paquets (entrée effacée par le noyau gardée si l'appareil répond à nos pings ; vieille entrée ignorée)")
+_dV = reseau.deduire({"192.168.1.1": "aa:bb:cc:00:00:01", "192.168.1.30": "50:c7:bf:22:22:22", "192.168.1.31": "50:c7:bf:22:22:22"},
+                     "192.168.1.1", [], {"appareils": {"ip:192.168.1.11": {"role": "repeteur", "nom": "Répéteur buanderie", "mac": "50:c7:bf:22:22:22"}}},
+                     {}, {}, {}, [], _fab)
+ok(any(a.get("virtuel") and a["nom"] == "Répéteur buanderie" for a in _dV["appareils"]), "réseau : répéteur nommé retrouvé par sa MAC même si son adresse manque")
+_dH = reseau.deduire({"192.168.1.1": "aa:bb:cc:00:00:01"}, "192.168.1.1",
+                     [{"nom": "Sonnette", "fabricant": "TP-Link", "modele": "D230", "macs": [], "ips": ["192.168.1.70"], "domaines": ["tapo_control"], "bssid": None, "rssi": -69},
+                      {"nom": "Hors réseau", "macs": [], "ips": ["172.30.32.1"], "domaines": ["hassio"], "bssid": None, "rssi": None},
+                      {"nom": "Tél", "macs": [], "ips": ["192.168.1.80"], "domaines": ["mobile_app"], "bssid": None, "rssi": None}],
+                     {}, {}, {}, {}, [], _fab, (), {}, "192.168.1.5/24")
+_sH = next((a for a in _dH["appareils"] if a["nom"] == "Sonnette"), {})
+ok(_sH.get("absent") and _sH.get("ip") == "192.168.1.70" and _sH.get("surveille") and _sH.get("mac") is None and "jamais vu" in _sH.get("raison_via", "")
+   and not any(a["nom"] in ("Hors réseau", "Tél") for a in _dH["appareils"]),
+   "réseau : appareil de HA absent du balayage listé et mesuré quand même (pas les téléphones ni hors du réseau)")
+_recV = " ".join(r["texte"] for r in reseau.recommandations({"points_acces": [{"nom": "Box", "role": "box", "bssids": [{"bande": "2,4 GHz", "canal": 5}]}],
+    "wifi": {"voisins": [{"bande": "2,4 GHz", "canal": 5, "reseaux": 1, "plus_fort_dbm": -40, "fabricants": ["Hewlett Packard"]}]}, "bilan_7j": {}}))
+ok("Wi-Fi Direct" in _recV and "Hewlett Packard" in _recV, "réseau : réseau voisin très proche sur le canal de la maison (imprimante…)")
 
 _sv = {"pannes": [[1000, None]], "echecs": 9}
 reseau.appliquer_veille(_sv, 1100, 1200)
@@ -579,6 +607,15 @@ _cM = _dgM.cibles()
 ok(_chg == {"s": _chg["s"], "k": _chg["k"]} and _chg["s"]["methode"] == "tcp" and _chg["k"]["methode"] == "aucune" and "s" not in _dgM.mesures
    and _cM["s"]["port"] == 443 and "k" not in _cM and "e" in _cM and "e" in _dgM.mesures,
    "réseau : appareil muet au ping → TCP, sinon plus mesuré ; un appareil vraiment éteint reste mesuré (vraie coupure)")
+_dgA = reseau.Diagnostic()
+_dgA.etat = {"deduit": {"appareils": [{"cle": "ip:192.168.1.90", "ip": "192.168.1.90", "nom": "Ancien", "role": "appareil", "surveille": True,
+                                         "via": None, "domaines": ["esphome"], "ha": True, "absent": True}], "points_acces": []}}
+_dgA.mesures["ip:192.168.1.90"] = {}
+for _i in range(300):
+    reseau.ajouter_mesure(_dgA.mesures["ip:192.168.1.90"], _now - 4600 + _i * 15, None)
+_chgA = _dgA.regler_mesures(set(), choisir=lambda ip: None)
+ok(_chgA.get("ip:192.168.1.90", {}).get("methode") == "absent" and "ip:192.168.1.90" not in _dgA.cibles() and _dgA.analyse()["appareils"][0]["mesure"] == "absent",
+   "réseau : adresse connue de HA qui ne répond jamais → « absent », plus mesurée")
 _appels = []
 reseau.etats_lecteurs = lambda ids: {"media_player.tele": ("off", _now - 30)}
 class _SondeF:

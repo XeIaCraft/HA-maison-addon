@@ -36,6 +36,7 @@ Carte « 🌐 Réseau » : l'application surveille la box, les répéteurs, les 
    - une **télé éteinte** d'après HA (lecteur multimédia « off » / « standby ») n'est pas mesurée : en veille, elle ne répond plus ;
    - un appareil qui **ignore le ping** (sonnette, caméra…) est mesuré par connexion TCP ; s'il ne répond pas non plus en TCP, il n'est plus mesuré (le ping est ré-essayé chaque semaine) ;
    - un appareil absent d'un balayage (micro-coupure) reste dans la liste 24 h ;
+   - un appareil dont HA connaît l'adresse est listé même s'il ne répond jamais au balayage (sonnette sur batterie) ; marqué « absent » après 1 h sans aucune réponse ;
    - **pertes par point d'accès** : pour les appareils qui donnent leur point d'accès à HA (ESPHome…), où ils décrochent selon le répéteur utilisé.
 4. **Débit** : mesuré par câble sur le Pi. Bon débit pendant que la télé rame = problème de Wi-Fi (ou de la télé), pas d'internet.
 

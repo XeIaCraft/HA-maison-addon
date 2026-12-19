@@ -1,3 +1,13 @@
+## 0.10.2
+- Diagnostic réseau :
+  - **balayage par paquets de 128 adresses** : en balayant les 510 adresses d'un coup, le noyau effaçait des entrées valides de sa table ; des appareils pourtant mesurés toutes les 15 s (répéteur de la buanderie, sonnette, détecteur de la cuisine) « disparaissaient » de la liste. Un appareil qui a répondu aux mesures dans les 2 dernières minutes reste présent ;
+  - un appareil dont **HA connaît l'adresse** (sonnette sur batterie qui dort) est listé et mesuré même s'il ne répond jamais au balayage ; s'il ne répond à rien pendant 1 h, il est marqué « absent » et n'est plus mesuré ;
+  - la décision « mesurer en TCP / plus mesurable » porte sur les appareils vus dans les 24 h (la sonnette dort pendant presque tous les balayages) ;
+  - « Wi-Fi général » seulement à partir de 3 appareils ensemble ; 2 appareils, même sur deux points d'accès, = « peut-être un hasard » ;
+  - un répéteur nommé par toi est retrouvé par sa MAC même quand son adresse manque ;
+  - nouveau conseil : réseau Wi-Fi capté très fort sur le canal de la maison (imprimante en « Wi-Fi Direct »…) ;
+  - le rapport indique la source du test de débit.
+
 ## 0.10.1
 - Diagnostic réseau, corrections après le premier export :
   - un appareil absent d'un balayage (micro-coupure au mauvais moment) reste connu 24 h, marqué « vu à … » (le détecteur de la cuisine avait disparu de la liste) ;

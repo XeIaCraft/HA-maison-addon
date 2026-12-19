@@ -55,6 +55,8 @@ PORTS_TCP = (80, 443, 554, 2020, 8080, 8443, 9999, 6053)   # « refusé » prouv
 VEILLE = {"off", "standby", "unavailable"}
 UA = {"User-Agent": "HA-maison-Sync"}
 MAX_HOTES = 1024
+BALAYAGE_PAQUET = 128       # adresses balayées à la fois (le noyau garde ~512 entrées ARP avant d'en effacer de valides)
+BALAYAGE_ATTENTE_S = 9      # relecture de la table : entrées d'appareils partis passées en échec (5 s de délai + 3 essais)
 GROUPE_S = 45               # coupures commencées à moins de 45 s d'écart = même événement
 FAIBLE_DBM = -80
 LAN = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # réseau local : jamais par un proxy
@@ -290,9 +292,13 @@ def reseau_local():
     return info
 
 
-def balayer(cidr, iface=None):
-    """Un datagramme vers chaque adresse oblige le noyau à demander sa MAC (ARP) ; on relit la table 10 s plus tard
-    (le temps que les anciennes entrées d'appareils partis soient déclarées en échec)."""
+def balayer(cidr, iface=None, vivants=None, paquet=BALAYAGE_PAQUET, attente=BALAYAGE_ATTENTE_S, lire=None, envoyer=None, dormir=time.sleep):
+    """Un datagramme vers chaque adresse oblige le noyau à demander sa MAC (ARP) ; chaque paquet de 128 adresses est relu
+    9 s plus tard (le temps que les entrées d'appareils partis passent en échec) et seules SES adresses sont retenues.
+    Par paquets : au-delà de 512 entrées, le noyau efface des entrées valides (19/12 : le répéteur de la buanderie, la
+    sonnette et le détecteur de la cuisine, pourtant mesurés toutes les 15 s, avaient « disparu » du balayage).
+    `vivants` = {ip: heure de la dernière réponse à nos pings} : présents même si leur entrée a été effacée."""
+    lire = lire or (lambda: table_arp(iface))
     try:
         net = ipaddress.ip_network(cidr, strict=False)
     except ValueError:
@@ -300,19 +306,34 @@ def balayer(cidr, iface=None):
     if net.num_addresses > MAX_HOTES + 2:                       # trop grand : le /24 autour de nous
         net = ipaddress.ip_network(f"{cidr.split('/')[0]}/24", strict=False)
     hotes = [str(h) for h in net.hosts()]
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.setblocking(False)
-    for passe in range(2):
-        for n, h in enumerate(hotes):
+    avant = lire()
+    s = None
+    if envoyer is None:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setblocking(False)
+
+        def envoyer(h):
             try:
                 s.sendto(b"\0", (h, 9))
             except OSError:
                 pass
-            if n % 64 == 63:
-                time.sleep(0.02)
-        time.sleep(2 if passe == 0 else 8)
-    s.close()
-    return table_arp(iface)
+    out = {}
+    try:
+        for i in range(0, len(hotes), paquet):
+            lot = hotes[i:i + paquet]
+            for h in lot:
+                envoyer(h)
+            dormir(attente)
+            table = lire()
+            out.update({ip: table[ip] for ip in lot if ip in table})
+    finally:
+        if s:
+            s.close()
+    now = time.time()
+    for ip, tv in (vivants or {}).items():
+        if ip not in out and ip in avant and now - tv < 120:
+            out[ip] = avant[ip]
+    return out
 
 
 def fusion_vus(vus, arp, t, garde=VUS_S):
@@ -743,9 +764,11 @@ def est_tele(a):
     return bool(set(a.get("domaines") or []) & TELE_DOMAINES)
 
 
-def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssids_ha=(), absents=None):
+def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssids_ha=(), absents=None, cidr=None):
     """Construit la liste des appareils et des points d'accès (fonction pure, testable).
-    `absents` = {ip: vu le} : appareils absents du dernier balayage mais vus dans les 24 h."""
+    `absents` = {ip: vu le} : appareils absents du dernier balayage mais vus dans les 24 h.
+    `cidr` : réseau de la maison ; un appareil de HA dont l'adresse y est mais qui n'a jamais répondu au balayage (sonnette
+    sur batterie qui dort) est listé quand même, sans MAC."""
     choix = choix or {}
     absents = absents or {}
     choix_app, choix_bssid = choix.get("appareils") or {}, choix.get("bssid") or {}
@@ -831,9 +854,32 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
         a["surveille"] = c["surveille"] if isinstance(c.get("surveille"), bool) else defaut_surveille(a)
         apps.append(a)
 
+    try:
+        lan = ipaddress.ip_network(cidr, strict=False) if cidr else None
+    except ValueError:
+        lan = None
+    deja = {a["ip"] for a in apps} | {a["cle"] for a in apps}
+    for d in ha if lan else []:
+        if set(d.get("domaines") or []) & PRIVES:
+            continue
+        for ip in d["ips"]:
+            cle = d["macs"][0] if d["macs"] else f"ip:{ip}"
+            if ip in deja or cle in deja or ip == passerelle or ipaddress.ip_address(ip) not in lan:
+                continue
+            deja |= {ip, cle}
+            c = choix_de(cle, None)
+            a = {"cle": cle, "ip": ip, "mac": None, "mac_reelle": d["macs"][0] if d["macs"] else None, "nom": c.get("nom") or d["nom"],
+                 "source_nom": "vous" if c.get("nom") else "HA", "fabricant": d.get("fabricant"), "modele": d.get("modele"), "ha": True,
+                 "domaines": d.get("domaines", []), "bssid": d.get("bssid"), "rssi": d.get("rssi"), "role_auto": "appareil",
+                 "raison_role": "", "via": None, "raison_via": "", "vu_le": None, "lecteurs": d.get("lecteurs", []), "absent": True}
+            a["role"] = c.get("role") or "appareil"
+            a["role_vous"] = bool(c.get("role"))
+            a["surveille"] = c["surveille"] if isinstance(c.get("surveille"), bool) else defaut_surveille(a)
+            apps.append(a)
+
     # MAC partagée dont le répéteur n'a pas été reconnu : point d'accès « déduit », à préciser par l'utilisateur
     for m in sorted(partagees - set(rep_ip)):
-        c = choix_app.get(m) or {}
+        c = choix_app.get(m) or next((v for v in choix_app.values() if v.get("mac") == m and v.get("role") == "repeteur"), {})
         apps.append({"cle": m, "ip": None, "mac": m, "mac_reelle": None, "nom": c.get("nom") or f"Répéteur ({fab.nom(m) or 'inconnu'})",
                      "source_nom": "vous" if c.get("nom") else "déduit", "fabricant": fab.nom(m), "modele": None, "ha": False,
                      "domaines": [], "bssid": None, "rssi": None, "role_auto": "repeteur", "role": "repeteur", "role_vous": False,
@@ -872,6 +918,8 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
             a["via"], a["raison_via"] = x["cle"], "point d'accès annoncé par l'appareil lui-même"
         elif b:
             a["via"], a["raison_via"] = f"bssid:{b}", "point d'accès annoncé par l'appareil, pas encore relié à la box ni à un répéteur"
+        elif a.get("absent"):
+            a["raison_via"] = "jamais vu au balayage (adresse connue de HA) : point d'accès inconnu"
         elif a["mac"] in par_mac_rep and (a["mac"] in partagees or (a["mac_reelle"] and a["mac_reelle"] != a["mac"])):
             a["via"], a["raison_via"] = par_mac_rep[a["mac"]]["cle"], "sa MAC est remplacée par celle du répéteur"
         elif a["mac_reelle"] and a["mac_reelle"] != a["mac"]:
@@ -1027,7 +1075,6 @@ def evenements(mesures, cibles, t, duree=GARDE_S):
         vias = {i.get("via") for i in apps}
         via_seul = next(iter(vias)) if len(vias) == 1 else None
         type_via = (cibles.get(via_seul) or {}).get("type") if via_seul else None
-        points = {i["cle"] for i in reps} | {v for v in vias if v and (cibles.get(v) or {}).get("type") in ("box", "repeteur")}
         ap = None
         if "box" in types:
             nature, quoi = "box", "Box : coupure de la box elle-même (vue par câble)"
@@ -1038,7 +1085,7 @@ def evenements(mesures, cibles, t, duree=GARDE_S):
             nature, quoi = "repeteur", f"Répéteur « {ap} » : il décroche avec ses appareils"
         elif len(apps) >= 2 and type_via == "box":
             nature, quoi = "wifi_box", "Wi-Fi de la box : ses appareils décrochent, la box répond par câble"
-        elif len(points) >= 2 or len(locaux) >= 3:
+        elif len(locaux) >= 3:
             nature, quoi = "wifi", "Wi-Fi général : plusieurs points d'accès en même temps, box joignable"
         elif len(locaux) == 2:
             nature, quoi = "plusieurs", "Deux appareils en même temps (peut-être un hasard) : " + " et ".join(i["nom"] for i in locaux)
@@ -1145,6 +1192,9 @@ def recommandations(an):
         if a.get("mesure") == "impossible":
             dire("info", f"« {a['nom']} » ne répond ni au ping ni en TCP alors qu'il est sur le réseau : il n'est pas mesuré "
                  "(ses « coupures » n'en étaient pas).")
+        elif a.get("mesure") == "absent":
+            dire("info", f"« {a['nom']} » : HA le connaît à l'adresse {a.get('ip')}, mais il n'y répond plus depuis au moins 1 h et "
+                 "n'apparaît pas sur le réseau (éteint, ou nouvelle adresse que HA ignore).")
     ch = an.get("changements_canal") or []
     if bilan.get("wifi_box", 0) + bilan.get("wifi", 0) >= 3:
         dire("important", f"{bilan.get('wifi_box', 0) + bilan.get('wifi', 0)} coupures du Wi-Fi en 7 jours avec la box joignable par câble"
@@ -1186,6 +1236,13 @@ def recommandations(an):
         for b in p.get("bssids") or []:
             if b.get("bande") == "2,4 GHz" and chevauche_zigbee(b.get("canal"), z):
                 dire("conseil", f"« {p['nom']} » émet sur le canal Wi-Fi {b['canal']}, qui recouvre le canal Zigbee {z} : ils se gênent.")
+    canaux_maison = {b.get("canal") for p in pa for b in p.get("bssids") or [] if b.get("bande") == "2,4 GHz" and b.get("canal")}
+    for v in w.get("voisins") or []:
+        if v.get("bande") == "2,4 GHz" and (v.get("plus_fort_dbm") or -100) >= -50 and any(abs(v["canal"] - c) <= 2 for c in canaux_maison):
+            qui = ", ".join(v.get("fabricants") or []) or "inconnu"
+            dire("conseil", f"Un réseau Wi-Fi capté très fort ({v['plus_fort_dbm']} dBm, fabricant : {qui}) émet sur le canal {v['canal']}, "
+                 "celui de la maison : c'est sans doute un appareil de la maison (imprimante en « Wi-Fi Direct », caméra, prise…) qui "
+                 "crée son propre réseau. S'il ne sert pas, désactive ce réseau dans les réglages de l'appareil : il occupe le même canal.")
     if w.get("meilleurs_canaux"):
         c = w["meilleurs_canaux"]
         genes = [str(k) for k in range(1, 14) if chevauche_zigbee(k, z)]
@@ -1226,6 +1283,7 @@ class Diagnostic:
         self._prochain = {}
         self.debit_h = 6
         self.veille = {}                 # {media_player: (état, depuis)} des télés suivies
+        self.vivants = {}                # {ip: dernière réponse à nos mesures}
         self._veille_t = 0
 
     def noter(self, msg):
@@ -1297,7 +1355,7 @@ class Diagnostic:
             except (OSError, ValueError) as e:
                 self.noter(f"Liste des fabricants non téléchargée ({e}).")
         net = reseau_local()
-        brut = balayer(net["cidr"], net["iface"]) if net.get("cidr") else table_arp()
+        brut = balayer(net["cidr"], net["iface"], dict(self.vivants)) if net.get("cidr") else table_arp()
         with self.verrou:
             arp, vus, absents = fusion_vus(self.etat.get("vus"), brut, time.time())
         info_ssdp = ssdp()
@@ -1333,11 +1391,13 @@ class Diagnostic:
             self._deduire()
         self.noter(f"Réseau analysé : {len(brut)} appareil(s)" + (f" (+ {len(absents)} vu(s) dans les 24 h)" if absents else "")
                    + f", {len(info_ssdp)} annonce(s) UPnP, {len(ha)} appareil(s) connus de HA.")
-        self.regler_mesures(set(brut))
+        self.regler_mesures(set(arp))
 
     def regler_mesures(self, presents, choisir=None):
         """Appareils suivis qui ne répondent (presque) pas au ping alors qu'ils sont sur le réseau (sonnette, caméra…) :
-        mesurés par connexion TCP, sinon plus mesurés — leurs « coupures » n'en étaient pas. Ping ré-essayé chaque semaine."""
+        mesurés par connexion TCP, sinon plus mesurés — leurs « coupures » n'en étaient pas. Ping ré-essayé chaque semaine.
+        `presents` = adresses vues dans les 24 h ; « plus mesuré » seulement s'il a répondu à QUELQUES pings (pertes < 100 %) :
+        un appareil vraiment éteint reste mesuré."""
         choisir = choisir or choisir_port
         now = time.time()
         with self.verrou:
@@ -1351,13 +1411,18 @@ class Diagnostic:
             m, r = meth.get(cle), stats[cle]
             pertes, n = r.get("pertes_pct") or 0, r.get("mesures") or 0
             if m:
-                if now - m.get("t", now) > 7 * 86400:
+                if m.get("methode") == "absent" and not c.get("absent"):
+                    chg[cle] = None                     # vu au balayage : de nouveau mesuré
+                elif now - m.get("t", now) > 7 * 86400:
                     perte = self.sonde.rafale(c["ip"])
                     chg[cle] = None if perte is not None and perte <= 20 else dict(m, t=now)
                 elif m.get("methode") == "tcp" and n >= 40 and pertes >= 90 and c["ip"] in presents:
                     chg[cle] = {"methode": "aucune", "t": now}
                 continue
-            if n < 40 or pertes < MUET_PCT or c["ip"] not in presents:
+            if c.get("absent") and n >= 240 and pertes >= 100:      # 1 h sans aucune réponse, jamais vu : adresse périmée
+                chg[cle] = {"methode": "absent", "t": now}
+                continue
+            if n < 40 or pertes < MUET_PCT or (c["ip"] not in presents and not c.get("absent")):
                 continue
             port = choisir(c["ip"])
             if port:
@@ -1372,22 +1437,30 @@ class Diagnostic:
                 avant = (meth.get(cle) or {}).get("methode")
                 if m is None:
                     meth.pop(cle, None)
-                    self.noter(f"{cib[cle]['nom']} répond de nouveau au ping : mesuré au ping.")
+                    self.noter(f"{cib[cle]['nom']} répond de nouveau : mesuré au ping.")
                     continue
                 meth[cle] = m
                 if m["methode"] != avant:
                     self.mesures.pop(cle, None)        # ses anciennes « coupures » étaient fausses
-                    self.noter(f"{cib[cle]['nom']} ne répond pas au ping : " + (f"mesuré en TCP (port {m['port']})." if m["methode"] == "tcp"
-                                                                                else "pas mesurable (ni ping ni TCP), plus mesuré."))
+                    self.noter(f"{cib[cle]['nom']} : " + {"tcp": f"ne répond pas au ping, mesuré en TCP (port {m.get('port')}).",
+                                                            "aucune": "ne répond ni au ping ni en TCP, plus mesuré.",
+                                                            "absent": "absent depuis 1 h (adresse connue de HA), plus mesuré."}[m["methode"]])
             self.etat["methodes"] = meth
         return chg
 
     def _deduire(self):
         e = self.etat
         net = e.get("reseau") or {}
+        arp = e.get("arp") or {}
+        retenu = False
+        for k, v in (self.choix.get("appareils") or {}).items():     # répéteur choisi par son adresse : retenir aussi sa MAC
+            if k.startswith("ip:") and v.get("role") == "repeteur" and arp.get(k[3:]) and v.get("mac") != arp[k[3:]]:
+                v["mac"], retenu = arp[k[3:]], True
+        if retenu:
+            _ecrire(DIR / "choix.json", self.choix, indent=1)
         res = deduire(e.get("arp") or {}, net.get("passerelle"), e.get("ha") or [], self.choix, e.get("ssdp") or {}, e.get("dns") or {},
                       e.get("pages") or {}, (e.get("wifi") or {}).get("points") or [], self.fab, e.get("ssids_ha") or [],
-                      e.get("absents") or {})
+                      e.get("absents") or {}, net.get("cidr"))
         avant = {a["cle"]: a.get("via") for a in (e.get("deduit") or {}).get("appareils", [])}
         for a in res["appareils"]:                    # appareil passé de la box à un répéteur (ou l'inverse) — pas les téléphones
             if not prive(a) and avant.get(a["cle"]) and a.get("via") and avant[a["cle"]] != a["via"]:
@@ -1443,11 +1516,11 @@ class Diagnostic:
         for a in (self.etat.get("deduit") or {}).get("appareils", []):
             if a.get("ip") and a.get("surveille") and a["role"] != "ignorer":
                 m = meth.get(a["cle"]) or {}
-                if m.get("methode") == "aucune" and not tous:
+                if m.get("methode") in ("aucune", "absent") and not tous:
                     continue
                 out[a["cle"]] = {"ip": a["ip"], "nom": a["nom"], "type": a["role"] if a["role"] in ("box", "repeteur") else "appareil",
                                  "via": a.get("via"), "port": m.get("port") if m.get("methode") == "tcp" else None,
-                                 "veille": (a.get("lecteurs") or []) if est_tele(a) else [], "prive": prive(a)}
+                                 "veille": (a.get("lecteurs") or []) if est_tele(a) else [], "prive": prive(a), "absent": bool(a.get("absent"))}
         out["internet"] = {"ip": INTERNET, "nom": "Internet (1.1.1.1)", "type": "internet", "via": None}
         return out
 
@@ -1479,6 +1552,8 @@ class Diagnostic:
                     continue
                 st.pop("veille", None)
                 rtt = res.get(c["ip"])
+                if rtt is not None:
+                    self.vivants[c["ip"]] = t
                 ajouter_mesure(st, t, rtt)
                 if c["type"] == "appareil" and c.get("via") and not c.get("prive"):
                     compter_ap(st, t, c["via"], rtt, rtt is None and st.get("echecs") == 2)
@@ -1540,6 +1615,8 @@ class Diagnostic:
             app = dict(self.choix.get("appareils") or {})
             for cle, d in propre.items():
                 fusion = {k: v for k, v in {**app.get(cle, {}), **d}.items() if v is not None}
+                if set(fusion) <= {"mac"}:
+                    fusion = {}
                 if fusion:
                     app[cle] = fusion
                 else:
@@ -1574,6 +1651,8 @@ class Diagnostic:
                 m, st = meth.get(a["cle"]) or {}, self.mesures.get(a["cle"]) or {}
                 if m.get("methode") == "aucune":
                     return "impossible"
+                if m.get("methode") == "absent":
+                    return "absent"
                 if st.get("veille"):
                     return "télé éteinte (pas mesurée)"
                 return f"TCP port {m['port']}" if m.get("methode") == "tcp" else None
@@ -1729,7 +1808,7 @@ def rapport_md(an):
     if an.get("changements_canal"):
         L += ["", "Changements de canal (maison) : " + ", ".join(f"{_heure(c[0])} {c[2]}→{c[3]}" for c in an["changements_canal"])]
     if an.get("debit"):
-        L += ["", "Débit internet (Pi, câble, Mbit/s) : " + ", ".join(f"{_heure(d['t'])} " + (fr(d["mbps"]) if d.get("mbps") is not None
+        L += ["", "Débit internet (Pi, câble, Mbit/s) : " + ", ".join(f"{_heure(d['t'])} " + (fr(d["mbps"]) + (f" ({d['source']})" if d.get("source") else "") if d.get("mbps") is not None
                                                                                             else "échec (" + str(d.get("erreur"))[:80] + ")")
                                                                      for d in an["debit"][-10:])]
     return "\n".join(L) + "\n"
