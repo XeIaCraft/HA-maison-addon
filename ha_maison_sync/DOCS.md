@@ -21,14 +21,19 @@
 | `restart_after_apply` | Redémarrer HA après chaque application |
 | `reseau_diagnostic` | Diagnostic du réseau (carte « 🌐 Réseau ») : activé par défaut |
 | `reseau_test_debit_heures` | Test du débit internet toutes les N heures (au plus 25 Mo ou 15 s par test ; 0 = seulement sur demande) |
+| `zigbee_diagnostic` | Diagnostic Zigbee / MQTT (onglet Zigbee) : écoute du broker MQTT en lecture ; activé par défaut |
+| `fiabilite_diagnostic` | Fiabilité de tous les appareils d'après l'historique de HA (onglet Fiabilité) ; activé par défaut |
 
 ## Nettoyage
 Carte « Nettoyage » : détecte les helpers `input_boolean.maison_*` orphelins et les ressources Lovelace inutilisées (ex. apexcharts-card), puis les supprime après ta confirmation (cases à cocher). `card-mod` et `browser_mod` sont protégées. Les ressources retirées sont journalisées dans `/data/deleted_resources.json`. Ferme et rouvre l'application HA ensuite.
 
 Les anciennes automatisations créées dans l'interface et remplacées par un package sont supprimées automatiquement à « Appliquer » (liste dans `cleanup.json` du dépôt ; sauvegarde dans `/data/deleted_automations.json`).
 
+## Présentation
+En haut, un **bandeau d'état** toujours visible (Synchro, Internet, Wi-Fi, Zigbee, Fiabilité : pastille verte, orange ou rouge ; un appui ouvre l'onglet). La **vue d'ensemble** résume chaque sujet en une tuile et liste toutes les conclusions, les plus importantes d'abord. Les boutons « Envoyer » et « Appliquer » sont aussi sur la tuile Synchro ; le journal des actions est dans l'onglet Synchro. « Brancher », « Redémarrer » et le nettoyage sont dans l'onglet Outils.
+
 ## Réseau
-Carte « 🌐 Réseau » : l'application surveille la box, les répéteurs, les appareils et internet (un essai toutes les 15 s) et en tire des conclusions.
+Onglet « Wi-Fi » : l'application surveille la box, les répéteurs, les appareils et internet (un essai toutes les 15 s) et en tire des conclusions.
 
 1. **Box et répéteurs** : la box est reconnue seule (passerelle). Un répéteur qui remplace les adresses MAC de ses appareils est repéré automatiquement ; sinon, dans « Appareils du réseau », choisis le rôle **répéteur** pour chacun et donne-leur un nom (ex. « Répéteur cuisine »), puis **💾 Enregistrer mes choix**.
 2. **Canaux Wi-Fi** : la puce Wi-Fi du Pi doit être **activée** (Paramètres → Système → Réseau → wlan0) ; elle n'a pas besoin d'être connectée, elle écoute seulement. Sans elle, les canaux restent inconnus (le reste fonctionne).
@@ -43,3 +48,18 @@ Carte « 🌐 Réseau » : l'application surveille la box, les répéteurs, les 
 Rien ne sort de la maison sauf : la liste des fabricants (IEEE, une fois par mois), le fichier de test de débit (Cloudflare, sinon OVH ou Hetzner) et, à « Envoyer », `exports/reseau/` (MAC tronquées + empreinte, aucun nom de réseau, téléphones et appareils inconnus seulement comptés).
 
 L'application tourne en **réseau hôte** depuis la 0.10.0 (nécessaire pour voir les adresses MAC des appareils) ; son interface n'accepte toujours que le Supervisor (Ingress).
+
+## Zigbee
+Onglet « Zigbee » : l'application se connecte au broker MQTT (Mosquitto) avec les identifiants que le Supervisor lui donne, et **écoute** Zigbee2MQTT. Elle n'envoie rien, sauf la demande de **carte du réseau** (chaque nuit vers 3 h, ou bouton « 🗺️ Lire la carte » ; Zigbee2MQTT interroge alors chaque routeur pendant 1 à 3 minutes).
+
+- **LQI** : qualité de la liaison radio (0 à 255) ; en dessous de 60 (80 pour un routeur), la liaison est faible.
+- **Coupures** : passages « hors ligne » de la disponibilité de Zigbee2MQTT (un appareil sur pile n'est déclaré hors ligne qu'après 25 h de silence).
+- **Échecs d'envoi** : commandes que Zigbee2MQTT n'a pas pu délivrer (son journal) ; **départs** : appareil qui quitte et rejoint le réseau.
+- **Autres appareils MQTT** : sujets `…/status` (dernière volonté d'ESPHome en MQTT…) et `ebusd/global/signal`.
+
+Il faut quelques heures d'écoute (et une carte) pour des conclusions solides ; l'historique est gardé 7 jours dans l'application.
+
+## Fiabilité
+Onglet « Fiabilité » : l'application lit la base de l'historique de HA (`home-assistant_v2.db`, **lecture seule**) et compte, pour chaque appareil, les périodes « indisponible » des 7 derniers jours. Les redémarrages de HA sont écartés ; les appareils tombés en même temps (à moins d'une minute) sont regroupés : 3 appareils Wi-Fi ou plus ensemble = coupure du réseau, pas des appareils. Les téléphones ne sont pas analysés. Sans base SQLite (historique sur MariaDB), l'onglet l'indique.
+
+À « Envoyer », `exports/reseau/zigbee.json`, `fiabilite.json` et `rapport.md` sont joints (noms d'appareils seulement).

@@ -7,8 +7,10 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import fiabilite
 import reseau
 import sync
+import zigbee
 
 HERE = pathlib.Path(__file__).resolve().parent
 INGRESS_IP = "172.30.32.2"       # Supervisor : seule adresse autorisée à parler à l'add-on
@@ -30,7 +32,70 @@ RESEAU = {
     "/api/reseau/analyser": lambda body: reseau.DIAG.lancer("analyser"),
     "/api/reseau/debit": lambda body: reseau.DIAG.lancer("debit"),
     "/api/reseau/choix": lambda body: reseau.DIAG.enregistrer_choix(body),
+    "/api/zigbee/carte": lambda body: zigbee.ZB.demander_carte(),
+    "/api/fiabilite/calculer": lambda body: fiabilite.FIAB.lancer(),
 }
+NIVEAUX = {"important": 0, "conseil": 1, "info": 2}
+
+
+def _actif(nom):
+    return bool(sync.options().get(nom, True))
+
+
+def lecture_reseau():
+    return {"desactive": True} if not _actif("reseau_diagnostic") else reseau.DIAG.analyse()
+
+
+def lecture_zigbee():
+    return {"desactive": True} if not _actif("zigbee_diagnostic") else zigbee.ZB.analyse()
+
+
+def lecture_fiabilite():
+    return {"desactive": True} if not _actif("fiabilite_diagnostic") else fiabilite.FIAB.analyse()
+
+
+def extra_fiabilite():
+    """Signal Wi-Fi et point d'accès (diagnostic réseau), liaison Zigbee : ajoutés aux appareils de la fiabilité, par nom."""
+    out = {}
+    if _actif("reseau_diagnostic"):
+        for a in reseau.DIAG.analyse().get("appareils") or []:
+            if a.get("ha") and not reseau.prive(a):
+                out[a["nom"]] = {k: v for k, v in (("rssi", a.get("rssi")), ("via", a.get("via_nom"))) if v is not None}
+    if _actif("zigbee_diagnostic"):
+        for a in zigbee.ZB.analyse().get("appareils") or []:
+            v = a.get("lqi_moy_24h") if a.get("lqi_moy_24h") is not None else a.get("lqi")
+            if v is not None:
+                out.setdefault(a["nom"], {})["lqi"] = v
+    return out
+
+
+def apercu():
+    """Vue d'ensemble : l'essentiel de chaque diagnostic + toutes les conclusions triées par importance."""
+    r, z, f = lecture_reseau(), lecture_zigbee(), lecture_fiabilite()
+    rec = []
+    for dom, an in (("wifi", r), ("zigbee", z), ("fiabilite", f)):
+        for x in an.get("recommandations") or []:
+            rec.append(dict(x, domaine=x.get("domaine") or dom))
+    rec.sort(key=lambda x: NIVEAUX.get(x.get("niveau"), 3))
+    deb = (r.get("debit") or [])[-1:] if not r.get("desactive") else []
+    pa = [{"nom": p.get("nom"), "role": p.get("role"), "clients": len(p.get("clients") or []), "stat": p.get("stat")}
+          for p in r.get("points_acces") or []]
+    return {"recommandations": rec,
+            "reseau": None if r.get("desactive") else {"internet": r.get("internet"), "bilan_7j": r.get("bilan_7j"), "points_acces": pa,
+                                                       "decouverte": r.get("decouverte"), "debit": deb[0] if deb else None,
+                                                       "faibles": [a["nom"] for a in r.get("appareils") or []
+                                                                   if a.get("rssi") is not None and a["rssi"] <= reseau.FAIBLE_DBM and not reseau.prive(a)],
+                                                       "travail": r.get("travail")},
+            "zigbee": None if z.get("desactive") else {"connecte": z.get("connecte"), "erreur": z.get("erreur"), "pont": z.get("pont"),
+                                                      "resume": z.get("resume")},
+            "fiabilite": None if f.get("desactive") else {"resume": f.get("resume"), "bilan": f.get("bilan"), "maj": f.get("maj"),
+                                                         "erreur": f.get("erreur"), "travail": f.get("travail"), "jours": f.get("jours"),
+                                                         "pires": [{k: a.get(k) for k in ("nom", "liaison", "seul", "duree_s")}
+                                                                   for a in (f.get("appareils") or []) if a.get("seul")][:4]}}
+
+
+
+LECTURES = {"/api/reseau": lecture_reseau, "/api/zigbee": lecture_zigbee, "/api/fiabilite": lecture_fiabilite, "/api/apercu": apercu}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -65,11 +130,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
-        elif u.path == "/api/reseau":
-            if not sync.options().get("reseau_diagnostic", True):
-                return self._json({"ok": True, "desactive": True})
+        elif u.path in LECTURES:
             try:
-                self._json({"ok": True, **reseau.DIAG.analyse()})
+                self._json({"ok": True, **LECTURES[u.path]()})
             except Exception as e:  # noqa: BLE001
                 traceback.print_exc()
                 self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
@@ -131,9 +194,12 @@ def serveur():
 
 if __name__ == "__main__":
     o = sync.options()
-    if o.get("reseau_diagnostic", True):
-        try:
-            reseau.DIAG.demarrer(o.get("reseau_test_debit_heures", 6))
-        except Exception:  # noqa: BLE001 — l'interface doit démarrer quoi qu'il arrive
-            traceback.print_exc()
+    for nom, demarrer in (("reseau_diagnostic", lambda: reseau.DIAG.demarrer(o.get("reseau_test_debit_heures", 6))),
+                          ("zigbee_diagnostic", lambda: zigbee.ZB.demarrer(reseau.config_ha())),
+                          ("fiabilite_diagnostic", lambda: fiabilite.FIAB.demarrer(extra_fiabilite))):
+        if o.get(nom, True):
+            try:
+                demarrer()
+            except Exception:  # noqa: BLE001 — l'interface doit démarrer quoi qu'il arrive
+                traceback.print_exc()
     serveur().serve_forever()

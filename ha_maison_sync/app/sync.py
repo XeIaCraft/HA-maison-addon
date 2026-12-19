@@ -45,6 +45,8 @@ DEFAULTS = {
     "git_user_email": "ha-maison-sync@localhost",
     "reseau_diagnostic": True,
     "reseau_test_debit_heures": 6,
+    "zigbee_diagnostic": True,
+    "fiabilite_diagnostic": True,
 }
 # Jamais appliqué vers HA, quoi qu'il y ait dans les options.
 FORBIDDEN_APPLY = {"secrets.yaml", "configuration.yaml", ".storage", "custom_components", ".git", ".ha-maison", "home-assistant_v2.db"}
@@ -538,7 +540,8 @@ def export_full(cfg, ex, log, skipped):
 
 # ───────────────────────── masquage des valeurs sensibles (au lieu d'écarter le fichier entier) ─────────────────────────
 # On voit TOUT le fichier ; seules les VALEURS des mots de passe / jetons / clés sont remplacées par <masqué>.
-CRED_WORDS = r"password|passwd|token|api[_-]?key|apikey|secret|client_secret|access_token|bearer|private[_-]?key|webhook_id|psk|network[_-]?key|encryption[_-]?key|master[_-]?key"
+CRED_WORDS = (r"password|passwd|token|api[_-]?key|apikey|secret|client_secret|access_token|bearer|private[_-]?key|webhook_id|psk|network[_-]?key|encryption[_-]?key|master[_-]?key"
+              r"|pan_?id|coordinator_ieee|tclk")          # identifiants du réseau Zigbee (Zigbee2MQTT : configuration, coordinator_backup.json)
 _PREFIX = r"(?im)^(\s*-?\s*[\w\-]*(?:%s)\s*:\s*)(?!!secret)(?!<masqué>)(?![|>])(?!\s*$)(?![\"']?(?:true|false|null|none)[\"']?\s*$)\S.*$"
 REDACT_CRED = re.compile(_PREFIX % CRED_WORDS)
 REDACT_GEO = re.compile(_PREFIX % r"latitude|longitude")
@@ -580,6 +583,10 @@ def redact_json(obj):
     return obj
 
 
+# Nom d'utilisateur MQTT des fichiers de Zigbee2MQTT / Mosquitto (pas un secret, mais inutile à Claude)
+MQTT_USER = re.compile(r"(?im)^(\s*-?\s*(?:user|username)\s*:\s*)(?!<masqué>)(?!\s*$)\S.*$")
+
+
 def redacted_bytes(path, geo=True):
     """Contenu masqué d'un fichier texte ou JSON (None si illisible)."""
     try:
@@ -590,7 +597,10 @@ def redacted_bytes(path, geo=True):
         data = json.loads(text)
         return (json.dumps(redact_json(data), ensure_ascii=False, indent=1) + "\n").encode()
     except ValueError:
-        return redact_text(text, geo=geo).encode()
+        out = redact_text(text, geo=geo)
+        if re.search(r"zigbee2mqtt|mosquitto", str(path), re.I):
+            out = MQTT_USER.sub(lambda m: m.group(1) + MASKED, out)
+        return out.encode()
 
 
 # ───────────────────────── mode « accès total » (option full_access) ─────────────────────────
@@ -748,12 +758,38 @@ def export_history(ex, log, repo=None, now=None):
 
 
 def export_reseau(o, ex, log):
-    """Diagnostic réseau (box, répéteurs, Wi-Fi) : exports/reseau/, masqué (voir reseau.masquer)."""
-    if not o.get("reseau_diagnostic", True):
+    """Diagnostics (réseau Wi-Fi, Zigbee / MQTT, fiabilité des appareils) : exports/reseau/, masqués, + rapport.md commun."""
+    actifs = [n for n in ("reseau_diagnostic", "zigbee_diagnostic", "fiabilite_diagnostic") if o.get(n, True)]
+    if not actifs:
         shutil.rmtree(ex / "reseau", ignore_errors=True)
         return
+    import fiabilite
+    import rapport
     import reseau
-    reseau.DIAG.exporter(ex, log)
+    import zigbee
+    d = ex / "reseau"
+    for f, n in (("diagnostic.json", "reseau_diagnostic"), ("zigbee.json", "zigbee_diagnostic"), ("fiabilite.json", "fiabilite_diagnostic")):
+        if n not in actifs:
+            (d / f).unlink(missing_ok=True)
+    an_r = an_z = an_f = None
+    for n, fn in (("reseau_diagnostic", lambda: reseau.DIAG.exporter(ex, log)), ("zigbee_diagnostic", lambda: zigbee.ZB.exporter(ex, log)),
+                  ("fiabilite_diagnostic", lambda: fiabilite.FIAB.exporter(ex, log))):
+        if n not in actifs:
+            continue
+        try:
+            res = fn()
+        except Exception as e:  # noqa: BLE001 — un diagnostic en panne n'empêche pas les autres
+            log(f"⚠️ {n} non exporté : {e}")
+            continue
+        if n == "reseau_diagnostic":
+            an_r = res
+        elif n == "zigbee_diagnostic":
+            an_z = res
+        else:
+            an_f = res
+    if an_r or an_z or an_f:
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "rapport.md").write_text(rapport.complet(an_r, an_z, an_f), encoding="utf-8")
 
 
 def export(force=False):

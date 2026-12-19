@@ -484,8 +484,11 @@ ok("iPhone" not in _js and "Téléphone A" not in _js and "192.168.1.60" not in 
    "réseau : téléphones et appareils inconnus seulement comptés (pas de présence dans l'historique Git)")
 ok("Télé salon" in _js and "Répéteur buanderie" in _md and "## Conclusions" in _md and _lg6 and "🌐" in _lg6[0], "réseau : export lisible (rapport.md)")
 _o = sync.options(); _ex7 = _pl.Path(_tf.mkdtemp()); (_ex7 / "reseau").mkdir()
-sync.export_reseau(dict(_o, reseau_diagnostic=False), _ex7, _lg6.append)
-ok(not (_ex7 / "reseau").exists(), "réseau : option désactivée → ancien export retiré")
+sync.export_reseau(dict(_o, reseau_diagnostic=False, zigbee_diagnostic=False, fiabilite_diagnostic=False), _ex7, _lg6.append)
+_ex8 = _pl.Path(_tf.mkdtemp()); (_ex8 / "reseau").mkdir(); (_ex8 / "reseau" / "diagnostic.json").write_text("{}")
+sync.export_reseau(dict(_o, reseau_diagnostic=False, zigbee_diagnostic=False), _ex8, _lg6.append)
+ok(not (_ex7 / "reseau").exists() and not (_ex8 / "reseau" / "diagnostic.json").exists(),
+   "réseau : diagnostics désactivés → anciens exports retirés")
 
 # 0.10.1 : mémoire des appareils, télés en veille, appareils muets au ping, classement, taux par point d'accès, débit
 _vus = {"192.168.1.20": ["24:0a:c4:aa:aa:aa", 1000.0], "192.168.1.21": ["50:c7:bf:11:11:11", 1000.0],
@@ -653,6 +656,206 @@ _s2 = server.serveur(); _addr = _s2.server_address; _s2.server_close()
 ok(_addr[1] == 8099 and _addr[0] == "0.0.0.0", "interface : port vide → 8099, adresse impossible → 0.0.0.0")
 html_ = (ROOT / "ha_maison_sync" / "app" / "index.html").read_text()
 ok("api/reseau" in html_ and "'/api/reseau" not in html_ and "netDevs" in html_, "interface : carte Réseau (chemins relatifs pour Ingress)")
+
+# ───────── 0.11 : registre 2026.12, BSSID identique, Zigbee / MQTT, fiabilité, masquage, API ─────────
+_cfg4 = _pl.Path(_tf.mkdtemp()); (_cfg4 / ".storage").mkdir()
+(_cfg4 / ".storage" / "core.device_registry").write_text(json.dumps({"version": 3, "minor_version": 4, "data": {"devices": [
+    {"id": "s1", "name": "Sonnette entrée ", "manufacturer": "TP-Link", "model": "D205", "connections": [["mac", "AA:11:22:33:44:55"]],
+     "config_entry_id": "t1", "primary_config_entry": "t1", "identifiers": [["tapo_control", "x"]]}]}}))
+(_cfg4 / ".storage" / "core.config_entries").write_text(json.dumps({"data": {"entries": [
+    {"entry_id": "t1", "domain": "tapo_control", "data": {"ip_address": "192.168.1.70"}}]}}))
+(_cfg4 / ".storage" / "core.entity_registry").write_text(json.dumps({"data": {"entities": [
+    {"entity_id": "camera.sonnette", "device_id": "s1", "platform": "tapo_control"}]}}))
+_ha4 = reseau.appareils_ha(_cfg4, [], reseau.hotes_entrees(_cfg4))
+ok(len(_ha4) == 1 and _ha4[0]["ips"] == ["192.168.1.70"] and "tapo_control" in _ha4[0]["domaines"],
+   "réseau : registre des appareils 2026.12 (config_entry_id) → adresse de l'intégration retrouvée (sonnette)")
+_ptsX = _pts + [{"bssid": "50:c7:bf:11:11:11", "ssid": "MaisonWifi", "frequence": 2432, "dbm": -74}]
+_chX = dict(_ch, bssid={"50:c7:bf:11:11:11": {"ap": "aa:bb:cc:00:00:01"}})
+_dX = reseau.deduire(_ARP, "192.168.1.1", _HA, _chX, {}, {}, {"192.168.1.10": "TP-Link RE450"}, _ptsX, _fab)
+_paX = {p["cle"]: p for p in _dX["points_acces"]}
+_repX = next(a for a in _dX["appareils"] if a["ip"] == "192.168.1.10")
+ok(any(b["bssid"] == "50:c7:bf:11:11:11" for b in _paX[_repX["cle"]]["bssids"]) and "50:c7:bf:11:11:11" in _dX["bssid_surs"]
+   and not any(b["bssid"] == "50:c7:bf:11:11:11" for b in _paX["aa:bb:cc:00:00:01"]["bssids"]),
+   "réseau : BSSID identique à la MAC d'un répéteur prioritaire sur un choix fait à la main")
+
+import zigbee, fiabilite, rapport, socket as _so  # noqa: E402
+# protocole MQTT : faux broker
+_srvS = _so.socket(); _srvS.bind(("127.0.0.1", 0)); _srvS.listen(1)
+_recu = {}
+def _broker():
+    c, _ = _srvS.accept()
+    lire = lambda n: (lambda b: b)(c.recv(n, _so.MSG_WAITALL))
+    t, _, corps = zigbee.lire_paquet(lire); _recu["connect"] = (t, corps)
+    c.sendall(b"\x20\x02\x00\x00")
+    t, _, corps = zigbee.lire_paquet(lire); _recu["sub"] = (t, corps)
+    c.sendall(b"\x90\x03" + corps[:2] + b"\x00")
+    c.sendall(zigbee.paquet_publish("zigbee2mqtt/Lampe", json.dumps({"linkquality": 120, "x": "é" * 200}).encode()))
+    _time.sleep(0.5); c.close()
+threading.Thread(target=_broker, daemon=True).start()
+_cl = zigbee.ClientMQTT("127.0.0.1", _srvS.getsockname()[1], "utilisateur", "motdepasse", "test")
+_cl.abonner(["zigbee2mqtt/#", "$SYS/broker/#"])
+_m1 = None
+for _ in range(5):
+    _m1 = _m1 or _cl.recevoir(2)
+_cl.fermer(); _srvS.close()
+ok(_recu["connect"][0] == 1 and b"MQTT" in _recu["connect"][1] and b"utilisateur" in _recu["connect"][1] and _recu["sub"][0] == 8
+   and b"$SYS/broker/#" in _recu["sub"][1] and _m1 and _m1[0] == "zigbee2mqtt/Lampe" and json.loads(_m1[1])["linkquality"] == 120,
+   "zigbee : client MQTT (connexion avec identifiants, abonnement, message long reçu)")
+# état Zigbee2MQTT
+_ez, _t = zigbee.etat_vide(), 1_000_000.0
+_dev = [{"type": "Coordinator", "ieee_address": "0x00124b0000000001", "friendly_name": "Coordinator"},
+        {"type": "Router", "ieee_address": "0x00124b0000000002", "friendly_name": "Prise salon", "power_source": "Mains (single phase)",
+         "definition": {"model": "TS011F", "vendor": "Tuya"}, "interview_completed": True},
+        {"type": "EndDevice", "ieee_address": "0x00124b0000000003", "friendly_name": "Fenêtre toilettes", "power_source": "Battery",
+         "definition": {"model": "MCCGQ11LM", "vendor": "Aqara"}, "interview_completed": True},
+        {"type": "EndDevice", "ieee_address": "0x00124b0000000004", "friendly_name": "Sonde chambre", "power_source": "Battery",
+         "definition": {"model": "WSDCGQ11LM", "vendor": "Aqara"}, "interview_completed": True}]
+Z = lambda topic, obj, t: zigbee.traiter(_ez, "zigbee2mqtt", topic, (json.dumps(obj) if not isinstance(obj, str) else obj).encode(), t)
+Z("zigbee2mqtt/bridge/devices", _dev, _t)
+Z("zigbee2mqtt/bridge/info", {"version": "2.7.1", "coordinator": {"type": "EmberZNet", "meta": {"revision": "7.4.4"}, "ieee_address": "0x1"},
+                               "network": {"channel": 11, "pan_id": 1234, "extended_pan_id": "0xdd"}, "config": {"availability": {"enabled": True},
+                               "advanced": {"transmit_power": 20, "network_key": [1, 2]}}, "permit_join": False}, _t)
+Z("zigbee2mqtt/bridge/state", {"state": "online"}, _t)
+for n in ("Prise salon", "Fenêtre toilettes", "Sonde chambre"):
+    Z(f"zigbee2mqtt/{n}/availability", {"state": "online"}, _t)
+for i in range(4):                       # la fenêtre décroche 4 fois
+    Z("zigbee2mqtt/Fenêtre toilettes/availability", {"state": "offline"}, _t + 1000 + i * 3600)
+    Z("zigbee2mqtt/Fenêtre toilettes/availability", {"state": "online"}, _t + 1600 + i * 3600)
+Z("zigbee2mqtt/Fenêtre toilettes", {"linkquality": 40, "battery": 9, "contact": True}, _t + 20000)
+Z("zigbee2mqtt/Fenêtre toilettes", {"linkquality": 50}, _t + 20100)
+Z("zigbee2mqtt/Prise salon", {"linkquality": 160, "state": "ON"}, _t + 20000)
+Z("zigbee2mqtt/Prise salon/availability", {"state": "offline"}, _t + 21000)
+Z("zigbee2mqtt/Prise salon/set", {"state": "OFF"}, _t + 21001)
+for i in range(6):
+    Z("zigbee2mqtt/bridge/logging", {"level": "error", "message": "Publish 'set' 'state' to 'Sonde chambre' failed: 'Error: Delivery failed for 0x00124b0000000004'"}, _t + 21100 + i)
+Z("zigbee2mqtt/bridge/logging", {"level": "error", "message": "Adapter disconnected, port closed"}, _t + 21200)
+Z("zigbee2mqtt/bridge/health", {"devices": {"0x00124b0000000004": {"leave_count": 3, "network_address_changes": 2, "messages": 50}}}, _t + 21300)
+Z("$SYS/broker/uptime", "5000 seconds", _t + 21300); Z("$SYS/broker/uptime", "30 seconds", _t + 30000)
+Z("cuisine_detecteur/status", "online", _t); Z("cuisine_detecteur/status", "offline", _t + 22000)
+_rep = Z("zigbee2mqtt/bridge/response/networkmap", {"status": "ok", "data": {"type": "raw", "value": {
+    "nodes": [{"ieeeAddr": "0x1", "friendlyName": "Coordinator", "type": "Coordinator"}, {"ieeeAddr": "0x00124b0000000002", "friendlyName": "Prise salon", "type": "Router"},
+              {"ieeeAddr": "0x00124b0000000003", "friendlyName": "Fenêtre toilettes", "type": "EndDevice"}],
+    "links": [{"source": {"ieeeAddr": "0x00124b0000000003"}, "target": {"ieeeAddr": "0x00124b0000000002"}, "linkquality": 45, "depth": 2, "relationship": 1},
+              {"source": {"ieeeAddr": "0x00124b0000000002"}, "target": {"ieeeAddr": "0x1"}, "linkquality": 150, "depth": 1, "relationship": 1}]}}}, _t + 22100)
+_ez["carte"] = {"t": _t + 22100, "noeuds": zigbee.lire_carte(_rep, _ez["appareils"])}
+_az = zigbee.analyser(_ez, _t + 23000, {"base_topic": "zigbee2mqtt"}, ["Samsung T7 SSD"], True, None)
+_ap = {a["nom"]: a for a in _az["appareils"]}
+_rz = " ".join(r["texte"] for r in _az["recommandations"])
+ok(set(_ap) == {"Prise salon", "Fenêtre toilettes", "Sonde chambre"} and _ap["Fenêtre toilettes"]["coupures_7j"] == 4
+   and _ap["Fenêtre toilettes"]["lqi_moy_24h"] == 45 and _ap["Fenêtre toilettes"]["parent"] == "Prise salon" and _ap["Fenêtre toilettes"]["lqi_parent"] == 45
+   and _ap["Prise salon"]["dispo"] == "offline" and _ap["Sonde chambre"]["echecs_7j"] == 6 and _ap["Sonde chambre"]["departs"] == 3
+   and _az["pont"]["canal"] == 11 and _az["pont"]["erreurs_adaptateur_7j"] == 1 and _az["broker"]["redemarrages_7j"] == 1
+   and _az["statuts"][0]["etat"] == "offline", "zigbee : disponibilité, LQI, carte (parent), échecs d'envoi, santé (IEEE → nom), broker, dernières volontés")
+ok("« Prise salon » (secteur, routeur) est hors ligne" in _rz and "décroché 4 fois" in _rz and "ajouter un routeur" in _rz
+   and "6 commandes non délivrées" in _rz and "Pile faible : « Fenêtre toilettes » (9 %)" in _rz and "USB 3" in _rz
+   and "quitté puis rejoint le réseau 3 fois" in _rz and "cuisine_detecteur/status" in _rz, "zigbee : conclusions")
+_ez_txt = json.dumps(zigbee.masquer(_az), ensure_ascii=False) + json.dumps({n: {k: v for k, v in a.items() if k != "ieee"} for n, a in _ez["appareils"].items()})
+ok("0x00124b" not in json.dumps(zigbee.masquer(_az)) and "pan" not in json.dumps(_ez["pont"]) and "network_key" not in json.dumps(_ez),
+   "zigbee : export sans adresse IEEE, ni PAN, ni clé du réseau")
+zigbee.nettoyer(_ez, _t + 9 * 86400)
+ok(_ez["appareils"]["Fenêtre toilettes"]["transitions"] == [] and not _ez["appareils"]["Fenêtre toilettes"]["lqi_h"], "zigbee : historique limité à 7 jours")
+
+# fiabilité : fausse base de l'historique
+import sqlite3 as _sq  # noqa: E402
+_cf = _pl.Path(_tf.mkdtemp()); (_cf / ".storage").mkdir()
+(_cf / ".storage" / "core.config_entries").write_text(json.dumps({"data": {"entries": [
+    {"entry_id": "m", "domain": "mqtt"}, {"entry_id": "e", "domain": "esphome"}, {"entry_id": "w", "domain": "wiz"}, {"entry_id": "p", "domain": "mobile_app"},
+    {"entry_id": "t", "domain": "tuya"}]}}))
+(_cf / ".storage" / "core.area_registry").write_text(json.dumps({"data": {"areas": [{"id": "cu", "name": "Cuisine"}]}}))
+(_cf / ".storage" / "core.device_registry").write_text(json.dumps({"data": {"devices": [
+    {"id": "z1", "name": "Fenêtre toilettes", "primary_config_entry": "m", "identifiers": [["mqtt", "zigbee2mqtt_0x00124b0000000003"]]},
+    {"id": "z2", "name": "Prise salon", "primary_config_entry": "m", "identifiers": [["mqtt", "zigbee2mqtt_0x00124b0000000002"]]},
+    {"id": "e1", "name": "Badge entrée", "primary_config_entry": "e", "identifiers": [["esphome", "x"]], "area_id": "cu"},
+    {"id": "w1", "name": "Lampe 1", "primary_config_entry": "w"}, {"id": "w2", "name": "Lampe 2", "primary_config_entry": "w"},
+    {"id": "w3", "name": "Lampe 3", "primary_config_entry": "w"}, {"id": "p1", "name": "Téléphone", "primary_config_entry": "p"},
+    {"id": "t1", "name": "Radiateur véranda", "primary_config_entry": "t"}]}}))
+(_cf / ".storage" / "core.entity_registry").write_text(json.dumps({"data": {"entities": [
+    {"entity_id": "binary_sensor.fenetre", "device_id": "z1"}, {"entity_id": "sensor.fenetre_batterie", "device_id": "z1", "entity_category": "diagnostic"},
+    {"entity_id": "switch.prise", "device_id": "z2"}, {"entity_id": "update.prise", "device_id": "z2"},
+    {"entity_id": "binary_sensor.badge", "device_id": "e1"}, {"entity_id": "light.l1", "device_id": "w1"}, {"entity_id": "light.l2", "device_id": "w2"},
+    {"entity_id": "light.l3", "device_id": "w3"}, {"entity_id": "sensor.tel_batterie", "device_id": "p1"}, {"entity_id": "climate.radiateur", "device_id": "t1"}]}}))
+_now = 2_000_000_000.0; _dep = _now - 7 * 86400
+_db = _cf / "home-assistant_v2.db"
+_c = _sq.connect(_db)
+_c.executescript("""CREATE TABLE states_meta (metadata_id INTEGER PRIMARY KEY, entity_id TEXT);
+CREATE TABLE states (state_id INTEGER PRIMARY KEY, metadata_id INTEGER, state TEXT, last_updated_ts FLOAT, old_state_id INTEGER);
+CREATE INDEX ix_m ON states (metadata_id, last_updated_ts);
+CREATE TABLE recorder_runs (run_id INTEGER PRIMARY KEY, start DATETIME, end DATETIME);
+CREATE TABLE event_types (event_type_id INTEGER PRIMARY KEY, event_type TEXT);
+CREATE TABLE events (event_id INTEGER PRIMARY KEY, event_type_id INTEGER, time_fired_ts FLOAT);""")
+_ids = {}
+for e in ("binary_sensor.fenetre", "sensor.fenetre_batterie", "switch.prise", "binary_sensor.badge", "light.l1", "light.l2", "light.l3", "sensor.tel_batterie", "climate.radiateur"):
+    _ids[e] = _c.execute("INSERT INTO states_meta (entity_id) VALUES (?)", (e,)).lastrowid
+def _st(e, etat, ts):
+    _c.execute("INSERT INTO states (metadata_id, state, last_updated_ts) VALUES (?,?,?)", (_ids[e], etat, ts))
+for e in _ids:
+    _st(e, "on", _dep - 100)
+_st("binary_sensor.badge", "unavailable", _dep - 50)                # badge : déjà indisponible au début de la fenêtre…
+_st("binary_sensor.badge", "on", _dep + 600)
+for i in range(6):                                                    # … puis 6 coupures à lui seul
+    _st("binary_sensor.badge", "unavailable", _dep + 10000 + i * 20000); _st("binary_sensor.badge", "on", _dep + 10120 + i * 20000)
+for e in ("light.l1", "light.l2", "light.l3", "binary_sensor.badge"):   # coupure Wi-Fi générale (4 appareils Wi-Fi)
+    _st(e, "unavailable", _dep + 300000 + (5 if e == "light.l2" else 0)); _st(e, "on", _dep + 300400)
+for e in ("light.l1", "light.l2", "light.l3"):                         # 2e coupure générale
+    _st(e, "unavailable", _dep + 400000); _st(e, "on", _dep + 400200)
+_hs = _dep + 500000                                                    # redémarrage de HA : tout indisponible 2 min → ignoré
+_c.execute("INSERT INTO recorder_runs (start, end) VALUES (?, ?)", (_iso2(_dep - 200000).replace("T", " ")[:19], _iso2(_hs - 30).replace("T", " ")[:19]))
+_c.execute("INSERT INTO recorder_runs (start, end) VALUES (?, NULL)", (_iso2(_hs).replace("T", " ")[:19],))
+for e in ("light.l1", "switch.prise", "binary_sensor.fenetre"):
+    _st(e, "unavailable", _hs + 2); _st(e, "on", _hs + 120)
+_st("binary_sensor.fenetre", "unavailable", _dep + 200000)            # fenêtre : l'entité principale décroche…
+_st("sensor.fenetre_batterie", "unavailable", _dep + 200010)         # … et la batterie aussi : l'appareil est tombé
+_st("binary_sensor.fenetre", "on", _dep + 203600); _st("sensor.fenetre_batterie", "80", _dep + 203600)
+_st("sensor.fenetre_batterie", "unavailable", _dep + 250000); _st("sensor.fenetre_batterie", "80", _dep + 250500)   # valeur seule : pas l'appareil
+_st("switch.prise", "unavailable", _now - 7200)                       # prise : indisponible depuis 2 h
+_c.commit(); _c.close()
+_inf = fiabilite.appareils(_cf)
+ok(set(d["nom"] for d in _inf.values()) == {"Fenêtre toilettes", "Prise salon", "Badge entrée", "Lampe 1", "Lampe 2", "Lampe 3", "Radiateur véranda"}
+   and _inf["z1"]["transport"] == "zigbee" and _inf["z1"]["entites"] == ["binary_sensor.fenetre", "sensor.fenetre_batterie"]
+   and _inf["z2"]["entites"] == ["switch.prise"] and _inf["e1"]["piece"] == "Cuisine" and _inf["t1"]["transport"] == "nuage",
+   "fiabilité : appareils des registres (téléphones exclus, liaison, entités représentatives)")
+_pe, _runs, _deb = fiabilite.lire_base(_db, [e for d in _inf.values() for e in d["entites"]], _dep, _now)
+_fen = fiabilite.fenetres_redemarrage(_runs, _deb)
+_eps = {}
+for k, d in _inf.items():
+    L_ = [_pe[e] for e in d["entites"] if e in _pe]
+    _eps[k] = fiabilite.filtrer_redemarrages(L_[0] if len(L_) == 1 else fiabilite.intersection(L_[0], L_[1], _now), _fen)
+_af = fiabilite.analyser(_inf, _eps, _now, _fen, {"Badge entrée": {"rssi": -87, "via": "Sagem"}, "Fenêtre toilettes": {"lqi": 45}})
+_fa = {a["nom"]: a for a in _af["appareils"]}
+_rf = " ".join(r["texte"] for r in _af["recommandations"])
+ok(_fa["Badge entrée"]["coupures"] == 8 and _fa["Badge entrée"]["seul"] == 7 and _fa["Badge entrée"]["avec_d_autres"] == 1
+   and _fa["Fenêtre toilettes"]["coupures"] == 1 and _fa["Fenêtre toilettes"]["duree_s"] == 3590 and _fa["Lampe 1"]["coupures"] == 2
+   and _fa["Prise salon"]["en_cours_depuis"] == _now - 7200 and _fa["Radiateur véranda"]["coupures"] == 0
+   and _af["bilan"] == {"wifi": 2} and _af["redemarrages_ha"] >= 1, "fiabilité : coupures par appareil (redémarrage de HA écarté, valeur seule ignorée, coupures générales)")
+ok("2 coupures Wi-Fi générales" in _rf and "« Prise salon » (Zigbee) est indisponible depuis 2 h" in _rf
+   and "« Badge entrée » (Wi-Fi / réseau) : 7 coupures à lui seul" in _rf and "-87 dBm" in _rf, "fiabilité : conclusions (Wi-Fi général, hors ligne, signal faible)")
+_md = rapport.complet(None, zigbee.masquer(_az), _af)
+ok("# Zigbee / MQTT" in _md and "| Fenêtre toilettes |" in _md and "# Fiabilité des appareils" in _md and "Badge entrée" in _md and "0x00124b" not in _md,
+   "rapport : sections Zigbee et fiabilité, sans adresse IEEE")
+
+# masquage des identifiants du réseau Zigbee dans l'export total
+_zd = _pl.Path(_tf.mkdtemp()) / "zigbee2mqtt"; _zd.mkdir()
+(_zd / "configuration.yaml").write_text("mqtt:\n  user: addons\n  password: x\nadvanced:\n  pan_id: 6754\n  ext_pan_id: [221, 221]\n  channel: 11\n")
+(_zd / "coordinator_backup.json").write_text(json.dumps({"coordinator_ieee": "00124b00", "pan_id": "1a62", "extended_pan_id": "dd", "channel": 11,
+                                                          "network_key": {"key": "abc"}, "devices": []}))
+_y = sync.redacted_bytes(_zd / "configuration.yaml").decode(); _j = json.loads(sync.redacted_bytes(_zd / "coordinator_backup.json"))
+ok("6754" not in _y and "221" not in _y and "addons" not in _y and "channel: 11" in _y and _j["coordinator_ieee"] == _j["pan_id"] == _j["extended_pan_id"] == "<masqué>"
+   and _j["channel"] == 11, "export total : PAN, PAN étendu, IEEE du coordinateur et utilisateur MQTT de Zigbee2MQTT masqués")
+
+# API des nouveaux diagnostics
+server.zigbee.ZB.etat = _ez; server.zigbee.ZB.connecte = True
+server.fiabilite.FIAB.dernier = _af
+_srv3 = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+threading.Thread(target=_srv3.serve_forever, daemon=True).start()
+_b3 = f"http://127.0.0.1:{_srv3.server_address[1]}/"
+_gz = json.loads(_op.open(_b3 + "api/zigbee", timeout=10).read()); _gf = json.loads(_op.open(_b3 + "api/fiabilite", timeout=10).read())
+_ga = json.loads(_op.open(_b3 + "api/apercu", timeout=10).read())
+_srv3.shutdown()
+ok(_gz["ok"] and _gz["appareils"] and _gf["ok"] and _gf["resume"]["appareils"] == 7 and _ga["ok"] and _ga["fiabilite"]["resume"]
+   and any(x["domaine"] == "fiabilite" for x in _ga["recommandations"]) and _ga["recommandations"][0]["niveau"] == "important",
+   "interface : API Zigbee, fiabilité et vue d'ensemble (conclusions triées par importance)")
+ok(all(t in html_ for t in ('data-tab="zigbee"', 'data-tab="fiab"', "api/apercu", "api/zigbee", "api/fiabilite")) and "'/api/" not in html_,
+   "interface : onglets et vue d'ensemble (chemins relatifs)")
 
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)

@@ -1,3 +1,18 @@
+## 0.11.0
+- **Nouvelle présentation** : bandeau d'état fixe (Synchro, Internet, Wi-Fi, Zigbee, Fiabilité — pastille verte / orange / rouge) et **onglets** (Vue d'ensemble, Synchro, Wi-Fi, Zigbee, Fiabilité, Outils). La **vue d'ensemble** tient sur un écran : une tuile par sujet et toutes les conclusions triées par importance ; plus besoin de faire défiler pour voir l'état.
+- **Nouveau : diagnostic Zigbee / MQTT** (onglet Zigbee) — l'application écoute le broker MQTT (lecture seule, identifiants donnés par le Supervisor, option `services: mqtt`) :
+  - Zigbee2MQTT : pont (arrêts, erreurs de l'adaptateur), chaque appareil (en ligne / hors ligne, déconnexions sur 7 jours, qualité de liaison LQI moyenne et minimale, pile, commandes non délivrées, départs du réseau) ;
+  - **carte du réseau Zigbee** (qui relaie qui, avec quelle liaison) relue chaque nuit vers 3 h ou sur demande ;
+  - broker Mosquitto (redémarrages, messages perdus) et « dernières volontés » des appareils MQTT (`…/status` d'ESPHome, `ebusd/global/signal`…) ;
+  - conclusions : routeur secteur hors ligne, appareil qui décroche (ajouter un routeur), pile faible, trop peu de routeurs, routeur qui relaie trop d'appareils, disque USB 3 près de la clé Zigbee (rallonge USB 2).
+- **Nouveau : fiabilité de tous les appareils** (onglet Fiabilité) — d'après l'historique de HA (base `home-assistant_v2.db` lue en lecture seule), chaque période « indisponible » de chaque appareil sur 7 jours, quelle que soit sa liaison (Wi-Fi, Zigbee, MQTT, eBUS, Bluetooth, nuage). Redémarrages de HA écartés ; appareils tombés ensemble regroupés (coupure Wi-Fi générale, Zigbee2MQTT, broker MQTT) ; conseil selon la liaison, le signal Wi-Fi, le répéteur et la LQI. Recalculé toutes les 3 h.
+- Diagnostic réseau :
+  - **appareils de HA de nouveau reconnus** : depuis HA 2026.12, le registre des appareils ne contient plus la liste `config_entries` ; l'adresse donnée à leur intégration n'était plus retrouvée (sonnette Tapo, prises, ampoules…) ;
+  - un BSSID **identique** à la MAC d'un répéteur lui est toujours rattaché, même si un choix fait à la main disait autre chose (le répéteur de la cuisine était attribué à celui de la buanderie) ; plus de sélecteur pour ces BSSID ;
+  - l'export dit combien d'appareils de HA ont été retrouvés sur le réseau et lesquels manquent.
+- Export : `exports/reseau/zigbee.json` et `fiabilite.json` (noms d'appareils seulement : aucune adresse IEEE, ni PAN, ni clé) ; `rapport.md` réunit les trois diagnostics. L'export total masque aussi le PAN, le PAN étendu, l'adresse IEEE du coordinateur et l'utilisateur MQTT des fichiers de Zigbee2MQTT.
+- Options `zigbee_diagnostic` et `fiabilite_diagnostic` (activées par défaut).
+
 ## 0.10.2
 - Diagnostic réseau :
   - **balayage par paquets de 128 adresses** : en balayant les 510 adresses d'un coup, le noyau effaçait des entrées valides de sa table ; des appareils pourtant mesurés toutes les 15 s (répéteur de la buanderie, sonnette, détecteur de la cuisine) « disparaissaient » de la liste. Un appareil qui a répondu aux mesures dans les 2 dernières minutes reste présent ;

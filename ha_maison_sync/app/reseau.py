@@ -670,6 +670,18 @@ def hotes_entrees(cfg):
     return out
 
 
+def entrees_appareil(d):
+    """Intégrations (config entries) d'un appareil du registre : liste « config_entries » (HA ≤ 2026.11) ou
+    « config_entry_id » / « primary_config_entry » (registre 3.4, HA 2026.12)."""
+    e = {x for x in (d.get("config_entries") or []) if isinstance(x, str)}
+    for k in ("config_entry_id", "primary_config_entry", "composite_primary_config_entry"):
+        if isinstance(d.get(k), str):
+            e.add(d[k])
+    if isinstance(d.get("config_entries_subentries"), dict):
+        e |= {x for x in d["config_entries_subentries"] if isinstance(x, str)}
+    return e
+
+
 def appareils_ha(cfg, etats, hotes=None):
     """Appareils connus de HA : nom, fabricant, modèle, vraies MAC, IP, point d'accès (BSSID) et signal s'ils les donnent.
     `hotes` = {entry_id: (ip, domaine)} (noms d'hôtes déjà résolus)."""
@@ -686,7 +698,7 @@ def appareils_ha(cfg, etats, hotes=None):
         par_id[d.get("id")] = {"nom": d.get("name_by_user") or d.get("name") or "?", "fabricant": d.get("manufacturer"),
                                "modele": d.get("model"), "macs": sorted({m for t, v in (d.get("connections") or [])
                                                                           if t == "mac" for m in [norm_mac(v)] if m}),
-                               "ips": set(), "domaines": set(), "entrees": set(d.get("config_entries") or []), "bssid": None, "rssi": None, "lecteurs": []}
+                               "ips": set(), "domaines": set(), "entrees": entrees_appareil(d), "bssid": None, "rssi": None, "lecteurs": []}
     for d in par_id.values():
         for eid in d["entrees"]:
             if eid in hotes:
@@ -890,8 +902,15 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
     box = next((a for a in aps if a["role"] == "box"), None)
     maison = ssid_maison(points, mac_box, list(ssids_ha))
 
+    def ap_exact(b):
+        return next((a for a in aps if b and b in (a["mac"], a["mac_reelle"])), None)
+
     def ap_de_bssid(b):
-        """Point d'accès (box / répéteur) qui émet ce BSSID : choix de l'utilisateur, sinon MAC voisine."""
+        """Point d'accès (box / répéteur) qui émet ce BSSID : MAC IDENTIQUE (sûr), sinon choix de l'utilisateur, sinon MAC voisine.
+        (19/12 : un choix fait à la main envoyait le BSSID du répéteur de la cuisine — sa propre MAC — vers celui de la buanderie.)"""
+        x = ap_exact(b)
+        if x:
+            return x
         if b in choix_bssid and choix_bssid[b].get("ap"):
             x = next((a for a in aps if a["cle"] == choix_bssid[b]["ap"]), None)
             if x:
@@ -943,7 +962,8 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
                                         for p in points if aps_bssid.get(p["bssid"]) == ap["cle"]], "clients": clients})
     orphelins = [_avec_canal(p) for p in points if p["bssid"] in aps_bssid and not aps_bssid[p["bssid"]]]
     return {"appareils": apps, "points_acces": points_acces, "bssid_sans_appareil": orphelins, "ssid_maison": maison,
-            "mac_box": mac_box, "traduction_mac": bool(partagees)}
+            "mac_box": mac_box, "traduction_mac": bool(partagees),
+            "bssid_surs": sorted(p["bssid"] for p in points if ap_exact(p["bssid"]))}
 
 
 def defaut_surveille(a):
@@ -1677,7 +1697,8 @@ class Diagnostic:
             w["voisins"] = [dict(par_canal[k], fabricants=sorted(par_canal[k]["fabricants"])[:6]) for k in sorted(par_canal)]
             w["zigbee"] = e.get("zigbee")
             w["meilleurs_canaux"] = meilleurs_canaux(voisins, e.get("zigbee")) if w.get("points") else []
-            w["maison"] = [_avec_canal(p) for p in w.get("points", []) if est_maison(p.get("ssid"), maison)]
+            surs = set(d.get("bssid_surs") or [])
+            w["maison"] = [dict(_avec_canal(p), sur=p.get("bssid") in surs) for p in w.get("points", []) if est_maison(p.get("ssid"), maison)]
             w.pop("points", None)
             net = e.get("reseau") or {}
             hors = []
@@ -1690,7 +1711,11 @@ class Diagnostic:
                             hors.append(f"{h['nom']} ({ip})")
             except ValueError:
                 pass
-            an = {"maj": t, "travail": self.travail, "actif": self.actif, "methode_mesure": self.sonde.methode, "reseau": net,
+            ha_l = [h for h in e.get("ha") or [] if not set(h.get("domaines") or []) & PRIVES]
+            listes = {a["nom"] for a in apps if a.get("ha")}
+            ha_bilan = {"connus": len(ha_l), "avec_ip": len([h for h in ha_l if h["ips"]]), "dans_le_tableau": len(listes),
+                        "non_retrouves": sorted(h["nom"] for h in ha_l if h["nom"] not in listes)[:40]}
+            an = {"maj": t, "travail": self.travail, "ha_bilan": ha_bilan, "actif": self.actif, "methode_mesure": self.sonde.methode, "reseau": net,
                   "decouverte": e.get("decouverte"), "ssid_maison": maison, "traduction_mac": d.get("traduction_mac"),
                   "points_acces": pa, "bssid_sans_appareil": d.get("bssid_sans_appareil", []), "appareils": apps, "wifi": w,
                   "internet": resume_stat(self.mesures.get("internet", {}), t), "hors_reseau": hors,
@@ -1705,7 +1730,7 @@ class Diagnostic:
         an = self.analyse()
         if not an.get("decouverte"):
             log("ℹ️ Diagnostic réseau : pas encore d'analyse (elle démarre 20 s après l'add-on).")
-            return
+            return None
         out = masquer(an, self._sel())
         dossier = ex / "reseau"
         dossier.mkdir(parents=True, exist_ok=True)
@@ -1713,6 +1738,7 @@ class Diagnostic:
         (dossier / "rapport.md").write_text(rapport_md(out), encoding="utf-8")
         log(f"🌐 Diagnostic réseau exporté : {len(out['appareils'])} appareil(s) détaillé(s), {len(out['points_acces'])} point(s) "
             f"d'accès, {len(out['recommandations'])} conclusion(s).")
+        return out
 
 
 def masquer(an, sel):
