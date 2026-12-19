@@ -857,5 +857,140 @@ ok(_gz["ok"] and _gz["appareils"] and _gf["ok"] and _gf["resume"]["appareils"] =
 ok(all(t in html_ for t in ('data-tab="zigbee"', 'data-tab="fiab"', "api/apercu", "api/zigbee", "api/fiabilite")) and "'/api/" not in html_,
    "interface : onglets et vue d'ensemble (chemins relatifs)")
 
+
+# 0.11.1 : écoute MQTT PAR Home Assistant quand le Supervisor ne donne pas les identifiants du broker
+class FakeHAMqtt(FakeHA):
+    """Faux WebSocket HA : mqtt/subscribe (messages retenus envoyés après le résultat), ping, mqtt.publish → carte."""
+    def run(self):
+        c, _ = self.srv.accept()
+        req = b""
+        while b"\r\n\r\n" not in req:
+            req += c.recv(1024)
+        key = [l.split(b": ")[1] for l in req.split(b"\r\n") if l.lower().startswith(b"sec-websocket-key")][0]
+        acc = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+        c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + acc + b"\r\n\r\n")
+        self.send(c, {"type": "auth_required"}); self.recv(c); self.send(c, {"type": "auth_ok"})
+        self.abos, self.publies, self.pings = {}, [], 0
+        retenus = {"zigbee2mqtt/bridge/state": '{"state":"online"}',
+                   "zigbee2mqtt/bridge/devices": json.dumps([{"friendly_name": "Coordinator", "type": "Coordinator", "ieee_address": "0x00124b0000000000"},
+                                                             {"friendly_name": "Lampe salon", "type": "Router", "ieee_address": "0x00124b0000000009",
+                                                              "interview_completed": True, "definition": {"model": "X", "vendor": "Y", "exposes": ["e" * 50] * 400}}]),
+                   "zigbee2mqtt/Lampe salon/availability": '{"state":"online"}'}
+        try:
+            while True:
+                op, d = self.recv(c)
+                if op == 8:
+                    break
+                m = json.loads(d)
+                if m["type"] == "mqtt/subscribe":
+                    if m["topic"] == "+/refus":
+                        self.send(c, {"id": m["id"], "type": "result", "success": False, "error": {"code": "unknown_command", "message": "Unknown command."}})
+                        continue
+                    self.abos[m["id"]] = m["topic"]
+                    self.send(c, {"id": m["id"], "type": "result", "success": True, "result": None})
+                    if m["topic"] == "zigbee2mqtt/#":
+                        for t, pl in retenus.items():
+                            self.send(c, {"id": m["id"], "type": "event", "event": {"topic": t, "payload": pl, "qos": 0, "retain": True}})
+                elif m["type"] == "ping":
+                    self.pings += 1; self.send(c, {"id": m["id"], "type": "pong"})
+                elif m["type"] == "call_service" and m["domain"] == "mqtt" and m["service"] == "publish":
+                    self.publies.append(m["service_data"])
+                    self.send(c, {"id": m["id"], "type": "result", "success": True, "result": {"context": {}}})
+                    zid = [i for i, t in self.abos.items() if t == "zigbee2mqtt/#"][0]
+                    self.send(c, {"id": zid, "type": "event", "event": {"topic": "zigbee2mqtt/bridge/response/networkmap", "retain": False, "qos": 0,
+                                  "payload": json.dumps({"status": "ok", "data": {"type": "raw", "value": {"nodes": [
+                                      {"ieeeAddr": "0x00124b0000000000", "friendlyName": "Coordinator", "type": "Coordinator"},
+                                      {"ieeeAddr": "0x00124b0000000009", "friendlyName": "Lampe salon", "type": "Router"}], "links": [
+                                      {"source": {"ieeeAddr": "0x00124b0000000009"}, "target": {"ieeeAddr": "0x00124b0000000000"},
+                                       "linkquality": 140, "depth": 1, "relationship": 1}]}}})}})
+                else:
+                    self.send(c, {"id": m["id"], "type": "result", "success": False, "error": {"message": "inconnu"}})
+        except (EOFError, OSError):
+            pass
+
+
+_ws_avant = (os.environ.get("HA_MAISON_WS_URL"), os.environ.get("HA_MAISON_WS_TOKEN"))
+_fm = FakeHAMqtt(); _fm.start()
+os.environ["HA_MAISON_WS_URL"] = f"ws://127.0.0.1:{_fm.port}/websocket"; os.environ["HA_MAISON_WS_TOKEN"] = "TOKEN"
+os.environ.pop("SUPERVISOR_TOKEN", None)
+_zb = zigbee.Zigbee(); _zb.conf = {"base_topic": "zigbee2mqtt"}
+_zb.verrou = threading.Lock()
+_cz, _srcz = _zb._connecter(["zigbee2mqtt/#", "$SYS/broker/#", *zigbee.STATUT_TOPICS])
+_msgs = []
+for _ in range(10):
+    _m = _cz.recevoir(2)
+    if _m is None:
+        break
+    _msgs.append(_m)
+ok(_srcz == "ha" and _zb.service_erreur == "pas de jeton Supervisor" and len(_fm.abos) == 6
+   and [m[0] for m in _msgs] == ["zigbee2mqtt/bridge/state", "zigbee2mqtt/bridge/devices", "zigbee2mqtt/Lampe salon/availability"]
+   and len(json.loads(_msgs[1][1])[1]["definition"]["exposes"]) == 400,
+   "zigbee : sans identifiants du Supervisor → écoute par Home Assistant (abonnements, messages retenus, message de grande taille)")
+_ez2 = zigbee.etat_vide()
+for _m in _msgs:
+    zigbee.traiter(_ez2, "zigbee2mqtt", _m[0], _m[1], 1000.0)
+_zb.etat, _zb.client, _zb.connecte, _zb.source = _ez2, _cz, True, _srcz
+_rc = _zb.demander_carte()
+_cz.ping()
+_rep2 = None
+for _ in range(10):
+    _m = _cz.recevoir(2)
+    if _m is None:
+        break
+    _r = zigbee.traiter(_ez2, "zigbee2mqtt", _m[0], _m[1], 1001.0)
+    if _r is not None:
+        _zb._carte_recue(_r, 1001.0)
+        _rep2 = _r
+_an2 = _zb.analyse()
+ok("demandée" in _rc["message"] and _fm.publies and _fm.publies[0]["topic"] == "zigbee2mqtt/bridge/request/networkmap"
+   and json.loads(_fm.publies[0]["payload"]) == {"type": "raw", "routes": False} and _rep2 is not None
+   and _an2["source"] == "ha" and _an2["resume"]["total"] == 1 and _an2["appareils"][0]["parent"] == "Coordinator" and _fm.pings == 1,
+   "zigbee : carte du réseau demandée par mqtt.publish de HA, réponse reçue, source « ha » dans l'analyse")
+try:
+    _cz.abonner(["+/refus"]); ok(False, "un abonnement refusé par HA aurait dû lever une erreur")
+except ConnectionError as _e:
+    ok("Unknown command" in str(_e) and "intégration MQTT" in str(_e), "zigbee : refus d'abonnement de HA expliqué (intégration MQTT absente)")
+_cz.fermer()
+_md2 = rapport.zigbee_md(zigbee.masquer(_an2))
+ok(any("Connexion : écoute par Home Assistant" in l and "pas de jeton Supervisor" in l for l in _md2), "rapport : source de la connexion Zigbee et cause côté Supervisor")
+
+
+class _FauxSup(threading.Thread):
+    def __init__(self, code, corps):
+        super().__init__(daemon=True)
+        import http.server as _hs
+        outer = self
+
+        class H(_hs.BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer.auth = self.headers.get("Authorization")
+                self.send_response(code); self.send_header("Content-Type", "application/json"); self.end_headers()
+                self.wfile.write(json.dumps(corps).encode())
+
+            def log_message(self, *a):
+                pass
+        self.h = _hs.HTTPServer(("127.0.0.1", 0), H); self.port = self.h.server_address[1]
+
+    def run(self):
+        self.h.handle_request()
+
+
+os.environ["SUPERVISOR_TOKEN"] = "JETON"
+_fs = _FauxSup(403, {"result": "error", "message": "No access to mqtt service!"}); _fs.start()
+_j403 = zigbee._supervisor(f"http://127.0.0.1:{_fs.port}/services/mqtt")
+_fs2 = _FauxSup(200, {"result": "ok", "data": {"available": False}}); _fs2.start()
+_orig_sup = zigbee._supervisor
+zigbee._supervisor = lambda url: _orig_sup(f"http://127.0.0.1:{_fs2.port}/services/mqtt")
+_sv = zigbee.service_mqtt()
+zigbee._supervisor = _orig_sup
+os.environ.pop("SUPERVISOR_TOKEN", None)
+ok(_j403 == (None, "HTTP 403 : No access to mqtt service!") and _fs.auth == "Bearer JETON" and _sv == (None, "aucun broker déclaré au Supervisor"),
+   "zigbee : cause réelle du refus du Supervisor affichée (HTTP 403 + message, broker non déclaré)")
+for _k, _v in zip(("HA_MAISON_WS_URL", "HA_MAISON_WS_TOKEN"), _ws_avant):
+    if _v is None:
+        os.environ.pop(_k, None)
+    else:
+        os.environ[_k] = _v
+
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)

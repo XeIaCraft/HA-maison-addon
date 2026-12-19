@@ -507,7 +507,9 @@ async function zbLoad(){
   if(!r.ok){ $('#zbBody').innerHTML = '<div class="card ko">❌ '+esc(r.error)+'</div>'; return; }
   if(r.desactive){ $('#zbBody').innerHTML = '<div class="card">Diagnostic désactivé (option <code>zigbee_diagnostic</code> de l\'add-on).</div>'; return; }
   const p = r.pont || {}, rs = r.resume || {}, b = r.broker || {};
-  $('#zbHead').innerHTML = (r.connecte ? '<span class="pill ok">Broker connecté</span>' : '<span class="pill ko">Broker : '+esc(r.erreur || 'connexion…')+'</span>')
+  const srcTxt = {ha: 'Connecté via Home Assistant', anonyme: 'Broker connecté (sans identifiants)'}[r.source] || 'Broker connecté';
+  $('#zbHead').innerHTML = (r.connecte ? '<span class="pill ok"'+(r.service_mqtt ? ' title="Identifiants MQTT du Supervisor : '+esc(r.service_mqtt).replace(/"/g, '&quot;')+'"' : '')+'>'+srcTxt+'</span>'
+      : '<span class="pill ko">Broker : '+esc(r.erreur || 'connexion…')+'</span>')
     + (r.carte_en_cours ? '<span class="pill warn">⏳ lecture de la carte…</span>' : '<span class="pill">Carte : '+hhmm(r.carte_t)+'</span>')
     + (r.carte_erreur ? '<span class="pill ko">Carte : '+esc(r.carte_erreur)+'</span>' : '');
   const card = (titre, html) => '<div class="card"><h2>'+titre+'</h2>'+html+'</div>';

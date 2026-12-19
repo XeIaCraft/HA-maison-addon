@@ -29,6 +29,10 @@ def zigbee_md(an):
              f"{r.get('en_ligne', 0)}/{r.get('total', 0)} en ligne · {r.get('routeurs', 0)} routeurs, {r.get('terminaux', 0)} sur pile · "
              f"arrêts du pont 7 j : {p.get('pannes_7j', 0)} · erreurs de l'adaptateur 7 j : {p.get('erreurs_adaptateur_7j', 0)} · "
              f"carte du réseau : {_h(an.get('carte_t'))}")
+    src = {"broker": "broker MQTT (identifiants du Supervisor)", "ha": "écoute par Home Assistant (WebSocket)",
+           "anonyme": "broker MQTT sans identifiants"}.get(an.get("source"))
+    if src:
+        L.append(f"Connexion : {src}" + (f" — identifiants du Supervisor : {an['service_mqtt']}" if an.get("service_mqtt") else ""))
     b = an.get("broker") or {}
     if b:
         L.append(f"Broker : {b.get('version') or '?'} · clients {b.get('clients/connected') or '?'} · redémarrages 7 j : "

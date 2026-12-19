@@ -1,3 +1,7 @@
+## 0.11.1
+- **Zigbee : connexion sans identifiants du broker.** Quand le Supervisor ne donne pas les identifiants MQTT (cas constaté : « identifiants refusés par le broker »), l'application écoute les mêmes messages **par Home Assistant** (WebSocket `mqtt/subscribe`, celui de l'intégration MQTT) ; la carte du réseau est alors demandée par le service `mqtt.publish`. Le bandeau de l'onglet Zigbee dit « Connecté via Home Assistant ».
+- La **vraie cause** du refus du Supervisor est affichée (code HTTP et message, ou « aucun broker déclaré ») au lieu d'un message générique ; elle figure aussi dans `rapport.md`.
+
 ## 0.11.0
 - **Nouvelle présentation** : bandeau d'état fixe (Synchro, Internet, Wi-Fi, Zigbee, Fiabilité — pastille verte / orange / rouge) et **onglets** (Vue d'ensemble, Synchro, Wi-Fi, Zigbee, Fiabilité, Outils). La **vue d'ensemble** tient sur un écran : une tuile par sujet et toutes les conclusions triées par importance ; plus besoin de faire défiler pour voir l'état.
 - **Nouveau : diagnostic Zigbee / MQTT** (onglet Zigbee) — l'application écoute le broker MQTT (lecture seule, identifiants donnés par le Supervisor, option `services: mqtt`) :

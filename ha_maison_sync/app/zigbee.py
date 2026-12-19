@@ -5,7 +5,8 @@ d'envoi, santé), les statistiques du broker ($SYS) et les « dernières volont�
 Seule écriture : la demande de carte du réseau Zigbee (bridge/request/networkmap), sur demande ou une fois par nuit.
 
 Vie privée : les adresses IEEE / réseau ne quittent jamais la mémoire de l'add-on ; l'export ne contient que les noms.
-Identifiants MQTT : demandés au Supervisor (service mqtt), jamais écrits sur le disque ni affichés.
+Identifiants MQTT : demandés au Supervisor (service mqtt), jamais écrits sur le disque ni affichés. Si le Supervisor ne
+les donne pas, les messages sont écoutés PAR Home Assistant (WebSocket « mqtt/subscribe », sans aucun identifiant).
 """
 import json
 import os
@@ -17,6 +18,7 @@ import struct
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.request
 
 DATA = pathlib.Path(os.environ.get("HA_MAISON_DATA", "/data"))
@@ -148,22 +150,136 @@ class ClientMQTT:
 
 # ───────────────────────── accès au broker ─────────────────────────
 def _supervisor(url):
+    """(réponse JSON, None) ou (None, cause lisible) — la cause est affichée : ne jamais la taire."""
     tok = os.environ.get("SUPERVISOR_TOKEN")
     if not tok:
-        return None
+        return None, "pas de jeton Supervisor"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}"})
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=15) as r:
-            return json.loads(r.read() or b"{}")
-    except (OSError, ValueError):
-        return None
+            return json.loads(r.read() or b"{}"), None
+    except urllib.error.HTTPError as e:
+        try:
+            msg = (json.loads(e.read() or b"{}") or {}).get("message")
+        except (OSError, ValueError, AttributeError):
+            msg = None
+        return None, (f"HTTP {e.code}" + (f" : {msg}" if msg else ""))[:160]
+    except (OSError, ValueError) as e:
+        return None, f"Supervisor injoignable ({type(e).__name__})"
 
 
 def service_mqtt():
-    """{host, port, username, password} du broker du Supervisor (option services: mqtt:want), sinon None."""
-    j = _supervisor("http://supervisor/services/mqtt")
-    d = (j or {}).get("data") if isinstance(j, dict) else None
-    return d if isinstance(d, dict) and d.get("host") else None
+    """({host, port, username, password}, None) du broker déclaré au Supervisor (option services: mqtt:want),
+    sinon (None, cause)."""
+    j, err = _supervisor("http://supervisor/services/mqtt")
+    if err:
+        return None, err
+    d = j.get("data") if isinstance(j, dict) else None
+    if isinstance(d, dict) and d.get("host"):
+        return d, None
+    if isinstance(d, dict) and d.get("available") is False:
+        return None, "aucun broker déclaré au Supervisor"
+    return None, "réponse inattendue du Supervisor"
+
+
+class SourceHA:
+    """Mêmes méthodes que ClientMQTT, mais les messages passent PAR Home Assistant (WebSocket « mqtt/subscribe » :
+    HA relaie ce que son intégration MQTT reçoit du broker). Aucun identifiant du broker n'est nécessaire ; seule
+    écriture : le service mqtt.publish (demande de carte du réseau)."""
+
+    def __init__(self, timeout=15):
+        import sync  # import tardif : sync importe ce module
+        self._err = sync.SyncError
+        try:
+            self.ws = sync.HAWebSocket(timeout=timeout)
+        except sync.SyncError as e:
+            raise ConnectionError(str(e)) from e
+        self.s = self.ws.sock
+        self.envoi = threading.Lock()
+        brut = self.ws._send_frame
+
+        def envoyer(op, charge):           # le fil de lecture répond aux « ping » pendant qu'un autre fil publie
+            with self.envoi:
+                brut(op, charge)
+        self.ws._send_frame = envoyer
+        self.abos = {}                     # id de l'abonnement → sujet
+        self.publications = set()
+        self.resultats = {}
+        self.file = []
+        self.erreur_publication = None
+
+    def _demande(self, **msg):
+        with self.envoi:
+            self.ws.next_id += 1
+            msg["id"] = self.ws.next_id
+        self.ws._send_json(msg)
+        return msg["id"]
+
+    def _message(self, attente):
+        if not self.ws.buf and not select.select([self.s], [], [], max(0.0, attente))[0]:
+            return None
+        try:
+            return self.ws._recv_json()
+        except self._err as e:
+            raise ConnectionError(f"Home Assistant : {e}") from e
+
+    def _ranger(self, m):
+        for x in (m if isinstance(m, list) else [m]):
+            if not isinstance(x, dict):
+                continue
+            i = x.get("id")
+            if x.get("type") == "event" and i in self.abos:
+                ev = x.get("event") or {}
+                if isinstance(ev.get("topic"), str):
+                    pl = ev.get("payload")
+                    self.file.append((ev["topic"], (pl if isinstance(pl, str) else json.dumps(pl)).encode("utf-8", "replace")))
+            elif x.get("type") == "result":
+                if i in self.publications:
+                    self.publications.discard(i)
+                    if not x.get("success"):
+                        self.erreur_publication = str((x.get("error") or {}).get("message") or "refus")[:160]
+                else:
+                    self.resultats[i] = x
+
+    def abonner(self, topics):
+        for t in topics:
+            i = self._demande(type="mqtt/subscribe", topic=t)
+            self.abos[i] = t
+            fin = time.time() + 20
+            while i not in self.resultats:
+                if time.time() > fin:
+                    raise ConnectionError(f"Home Assistant ne répond pas à l'abonnement MQTT « {t} »")
+                m = self._message(fin - time.time())
+                if m is not None:
+                    self._ranger(m)
+            r = self.resultats.pop(i)
+            if not r.get("success"):
+                self.abos.pop(i, None)
+                e = r.get("error") or {}
+                raise ConnectionError(f"Home Assistant refuse l'écoute MQTT ({e.get('code') or ''} {e.get('message') or ''}".strip()
+                                      + ") : l'intégration MQTT est-elle installée ?")
+
+    def publier(self, topic, charge):
+        txt = charge.decode() if isinstance(charge, bytes) else json.dumps(charge)
+        i = self._demande(type="call_service", domain="mqtt", service="publish", service_data={"topic": topic, "payload": txt})
+        self.publications.add(i)
+
+    def ping(self):
+        self._demande(type="ping")
+
+    def recevoir(self, attente):
+        fin = time.time() + attente
+        while not self.file:
+            m = self._message(fin - time.time())
+            if m is None:
+                return None
+            self._ranger(m)
+            if not self.file and time.time() >= fin:
+                return None
+        return self.file.pop(0)
+
+    def fermer(self):
+        self.ws.close()
 
 
 def config_z2m(cfg):
@@ -594,6 +710,8 @@ class Zigbee:
         self.erreur = None
         self.actif = False
         self.usb3 = []
+        self.source = None
+        self.service_erreur = None
         self.dernier_sauve = 0
         self.carte_jour = None
 
@@ -623,35 +741,62 @@ class Zigbee:
         tmp.replace(DIR / "etat.json")
         self.dernier_sauve = time.time()
 
-    def _connecter(self):
-        srv = service_mqtt()
-        hotes = []
+    def _connecter(self, sujets):
+        """Client connecté ET abonné, et sa source : « broker » (identifiants du Supervisor), « ha » (écoute par
+        Home Assistant, sans identifiant) ou « anonyme » (broker local sans identifiants)."""
+        srv, cause = service_mqtt()
+        with self.verrou:
+            self.service_erreur = cause
+        essais = []
         if srv:
-            hotes.append((srv["host"], int(srv.get("port") or 1883)))
-        hotes += [("127.0.0.1", 1883), ("core-mosquitto", 1883)]
-        derniere = None
-        for h, port in hotes:
+            vus = []
+            for h, port in ((srv["host"], int(srv.get("port") or 1883)), ("127.0.0.1", 1883), ("core-mosquitto", 1883)):
+                if (h, port) in vus:
+                    continue
+                vus.append((h, port))
+                c = None
+                try:
+                    c = ClientMQTT(h, port, srv.get("username"), srv.get("password"))
+                    c.abonner(sujets)
+                    return c, "broker"
+                except PermissionError as e:
+                    essais.append(f"broker : identifiants du Supervisor refusés ({e})")
+                except OSError as e:
+                    essais.append(f"{h}:{port} injoignable ({type(e).__name__})")
+                if c:
+                    c.fermer()
+        else:
+            essais.append(f"identifiants MQTT du Supervisor indisponibles ({cause})")
+        c = None
+        try:
+            c = SourceHA()
+            c.abonner(sujets)
+            return c, "ha"
+        except (ConnectionError, OSError) as e:
+            essais.append(f"écoute par Home Assistant impossible ({str(e)[:160]})")
+            if c:
+                c.fermer()
+        for h, port in (("127.0.0.1", 1883), ("core-mosquitto", 1883)):
             try:
-                c = ClientMQTT(h, port, (srv or {}).get("username"), (srv or {}).get("password"))
-                return c
-            except PermissionError as e:
-                derniere = f"identifiants refusés par le broker ({e})"
-            except OSError as e:
-                derniere = f"{h}:{port} injoignable ({type(e).__name__})"
-        if not srv:
-            derniere = (derniere or "") + " — service MQTT du Supervisor indisponible (option services: mqtt de l'add-on)"
-        raise ConnectionError(derniere or "aucun broker")
+                c = ClientMQTT(h, port)
+                c.abonner(sujets)
+                return c, "anonyme"
+            except PermissionError:
+                essais.append("broker sans identifiants : refusé")
+                break
+            except OSError:
+                continue
+        raise ConnectionError(" ; ".join(essais) or "aucun broker")
 
     def _boucle(self):
         attente = 10
         while self.actif:
             c = None
             try:
-                c = self._connecter()
                 b = self.conf.get("base_topic") or "zigbee2mqtt"
-                c.abonner([f"{b}/#", "$SYS/broker/#", *STATUT_TOPICS])
+                c, source = self._connecter([f"{b}/#", "$SYS/broker/#", *STATUT_TOPICS])
                 with self.verrou:
-                    self.client, self.connecte, self.erreur = c, True, None
+                    self.client, self.connecte, self.erreur, self.source = c, True, None, source
                 attente = 10
                 c.s.settimeout(60)
                 ping = time.time()
@@ -671,7 +816,7 @@ class Zigbee:
                 if c:
                     c.fermer()
                 with self.verrou:
-                    self.connecte, self.erreur, self.client = False, str(e)[:200], None
+                    self.connecte, self.erreur, self.client, self.source = False, str(e)[:400], None, None
                 if not isinstance(e, (ConnectionError, OSError)):
                     traceback.print_exc()
                 time.sleep(attente)
@@ -721,7 +866,8 @@ class Zigbee:
     def analyse(self):
         with self.verrou:
             an = analyser(self.etat, time.time(), self.conf, self.usb3, self.connecte, self.erreur)
-            an["carte_erreur"] = self.etat.get("carte_erreur")
+            an["carte_erreur"] = self.etat.get("carte_erreur") or getattr(self.client, "erreur_publication", None)
+            an["source"], an["service_mqtt"] = self.source, self.service_erreur
         return an
 
     def exporter(self, ex, log):

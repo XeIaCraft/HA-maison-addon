@@ -50,7 +50,7 @@ Rien ne sort de la maison sauf : la liste des fabricants (IEEE, une fois par moi
 L'application tourne en **réseau hôte** depuis la 0.10.0 (nécessaire pour voir les adresses MAC des appareils) ; son interface n'accepte toujours que le Supervisor (Ingress).
 
 ## Zigbee
-Onglet « Zigbee » : l'application se connecte au broker MQTT (Mosquitto) avec les identifiants que le Supervisor lui donne, et **écoute** Zigbee2MQTT. Elle n'envoie rien, sauf la demande de **carte du réseau** (chaque nuit vers 3 h, ou bouton « 🗺️ Lire la carte » ; Zigbee2MQTT interroge alors chaque routeur pendant 1 à 3 minutes).
+Onglet « Zigbee » : l'application se connecte au broker MQTT (Mosquitto) avec les identifiants que le Supervisor lui donne, et **écoute** Zigbee2MQTT. Si le Supervisor ne les donne pas, elle écoute les mêmes messages **par Home Assistant** (son intégration MQTT, sans aucun identifiant) : le bandeau dit alors « Connecté via Home Assistant » (survoler pour voir la cause côté Supervisor). Elle n'envoie rien, sauf la demande de **carte du réseau** (chaque nuit vers 3 h, ou bouton « 🗺️ Lire la carte » ; Zigbee2MQTT interroge alors chaque routeur pendant 1 à 3 minutes).
 
 - **LQI** : qualité de la liaison radio (0 à 255) ; en dessous de 60 (80 pour un routeur), la liaison est faible.
 - **Coupures** : passages « hors ligne » de la disponibilité de Zigbee2MQTT (un appareil sur pile n'est déclaré hors ligne qu'après 25 h de silence).
