@@ -513,7 +513,7 @@ def lire_carte(rep, appareils):
         if rel == 1:                                  # s est l'enfant de c
             a["parent"], a["lqi_parent"] = nom[c], lqi
             b["enfants"] += 1
-        if isinstance(l.get("depth"), int) and l["depth"] < 255:
+        if isinstance(l.get("depth"), int) and l["depth"] < 15:      # 15 et plus = profondeur inconnue (EmberZNet)
             a["profondeur"] = l["depth"] if a["profondeur"] is None else min(a["profondeur"], l["depth"])
     return out
 
@@ -643,8 +643,13 @@ def recommandations(an):
         if a["dispo"] == "offline" and a["alimentation"] and "battery" not in str(a["alimentation"]).lower():
             dire("important", f"« {a['nom']} » (secteur, {'routeur' if a['type'] == 'Router' else 'terminal'}) est hors ligne : "
                               "prise coupée ou appareil planté ; ses voisins Zigbee perdent un relais.")
+        elif a["dispo"] == "offline" and a.get("interview") is False:
+            dire("important", f"« {a['nom']} » (pile) est hors ligne et son appairage n'a jamais abouti (interview Zigbee inachevée) : "
+                              "le ré-appairer près d'un routeur (« Autoriser l'appairage » dans Zigbee2MQTT, puis le bouton de l'appareil "
+                              "5 s, en le réveillant d'un appui toutes les quelques secondes jusqu'à la fin) ; une pile neuve n'y change rien.")
         elif a["dispo"] == "offline":
-            dire("conseil", f"« {a['nom']} » (pile) est hors ligne : pile vide, ou trop loin d'un routeur.")
+            dire("conseil", f"« {a['nom']} » (pile) est hors ligne : pile vide, trop loin d'un routeur, ou il a perdu le réseau "
+                            "(pile neuve → le ré-appairer).")
     for a in sorted(apps, key=lambda a: -a["coupures_7j"]):
         if a["coupures_7j"] >= 3 and a["dispo"] != "offline":
             lien = f", liaison {a['lqi_moy_24h']}/255" if a["lqi_moy_24h"] is not None else ""

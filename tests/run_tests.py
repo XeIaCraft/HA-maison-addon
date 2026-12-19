@@ -858,6 +858,43 @@ ok(all(t in html_ for t in ('data-tab="zigbee"', 'data-tab="fiab"', "api/apercu"
    "interface : onglets et vue d'ensemble (chemins relatifs)")
 
 
+# 0.11.2 : appareils chroniques tenus hors des regroupements, coupures récentes, cycle régulier, ré-appairage
+_n2 = 2_000_000_000.0; _d2 = _n2 - 7 * 86400
+_inf2 = {"r": {"nom": "Radiateur Wi-Fi", "transport": "nuage", "integration": "tuya"},
+         "h": {"nom": "Hotte", "transport": "wifi", "integration": "tplink"}, "t": {"nom": "Télé", "transport": "wifi", "integration": "samsungtv"},
+         "g": {"nom": "Google Home", "transport": "wifi", "integration": "cast"}, "w": {"nom": "Fenêtre WC", "transport": "zigbee", "integration": "mqtt"},
+         "c": {"nom": "Détecteur", "transport": "mqtt", "integration": "mqtt"}}
+_eps2 = {"r": [(_d2 + i * 360, _d2 + i * 360 + 300) for i in range(7 * 240)],                    # 5 min sur 6, comme une horloge
+         "h": [(_d2 + 1000 + i * 86400, _d2 + 1100 + i * 86400) for i in range(6)],               # 6 coupures : chacune « avec » le radiateur
+         "t": [(_d2 + 1010 + i * 86400, _d2 + 1050 + i * 86400) for i in range(6)],
+         "g": [(_d2 + 300000, _d2 + 300030), (_d2 + 400000, _d2 + 400030)],
+         "w": [(_n2 - 7 * 86400 + 5, None)],
+         "c": [(_d2 + 2000 + i * 3000, _d2 + 2030 + i * 3000) for i in range(150)]}               # coupé souvent… mais plus depuis 2 jours
+for _k in ("h", "t"):
+    _eps2[_k] += [(_d2 + 300005, _d2 + 300060), (_d2 + 400003, _d2 + 400040)]                     # 2 vraies coupures Wi-Fi générales
+_af2 = fiabilite.analyser(_inf2, _eps2, _n2, [], {"Fenêtre WC": {"interview": False}})
+_fa2 = {a["nom"]: a for a in _af2["appareils"]}
+_rf2 = " ".join(r["texte"] for r in _af2["recommandations"])
+ok(_af2["chroniques"] == ["Radiateur Wi-Fi"] and _fa2["Radiateur Wi-Fi"]["chronique"] and _fa2["Radiateur Wi-Fi"]["cycle_s"] == 360
+   and _af2["bilan"] == {"wifi": 2} and _fa2["Hotte"]["avec_d_autres"] == 2 and _fa2["Hotte"]["seul"] == 6
+   and not any("Radiateur Wi-Fi" in e["appareils"] for e in _af2["evenements"]),
+   "fiabilité : appareil chronique (radiateur 5 min sur 6) tenu hors des regroupements → plus de fausses coupures générales")
+ok("indisponible 83 % du temps" in _rf2 and "toutes les 6 min" in _rf2 and "2 coupures Wi-Fi générales" in _rf2 and "Dernières :" in _rf2
+   and "Hotte (2)" in _rf2 and "son appairage n'a jamais abouti" in _rf2 and "une pile neuve n'y change rien" in _rf2
+   and "« Détecteur » (MQTT) : 150 coupures à lui seul" in _rf2 and "aucune ces dernières 24 h" in _rf2,
+   "fiabilité : conclusions (chronique et son cycle, dates des coupures générales, ré-appairage, appareil calmé)")
+_md3 = rapport.fiabilite_md(_af2)
+ok(any("Appareils chroniques" in l and "Radiateur Wi-Fi" in l for l in _md3) and any("chronique, 83 % du temps, cycle 6 min" in l for l in _md3),
+   "rapport : appareils chroniques et colonne 24 h")
+_ap3 = {"0x1": {"ieeeAddr": "0x1", "friendlyName": "Coordinator", "type": "Coordinator"}, "0x2": {"ieeeAddr": "0x2", "friendlyName": "Lampe", "type": "Router"}}
+_c3 = zigbee.lire_carte({"data": {"value": {"nodes": list(_ap3.values()), "links": [
+    {"source": {"ieeeAddr": "0x2"}, "target": {"ieeeAddr": "0x1"}, "linkquality": 100, "depth": 15, "relationship": 2}]}}}, {})
+ok(_c3["Lampe"]["profondeur"] is None, "zigbee : profondeur 15 = inconnue (plus de faux « 4 relais ou plus »)")
+_rz3 = " ".join(r["texte"] for r in zigbee.recommandations({"pont": {}, "resume": {"routeurs": 10, "terminaux": 5}, "broker": {}, "appareils": [
+    {"nom": "Fenêtre WC", "type": "EndDevice", "alimentation": "Battery", "dispo": "offline", "interview": False, "coupures_7j": 1, "echecs_7j": 0,
+     "lqi": None, "lqi_moy_24h": None, "batterie": None, "batterie_basse": None, "profondeur": None, "enfants": 0}]}))
+ok("appairage n'a jamais abouti" in _rz3 and "pile vide" not in _rz3, "zigbee : appareil hors ligne à l'appairage inachevé → ré-appairer, pas « pile vide »")
+
 # 0.11.1 : écoute MQTT PAR Home Assistant quand le Supervisor ne donne pas les identifiants du broker
 class FakeHAMqtt(FakeHA):
     """Faux WebSocket HA : mqtt/subscribe (messages retenus envoyés après le résultat), ping, mqtt.publish → carte."""

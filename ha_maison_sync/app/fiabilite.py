@@ -25,6 +25,9 @@ DIR = DATA / "fiabilite"
 JOURS = 7
 GROUPE_S = 60                 # appareils tombés à moins de 60 s d'écart = même événement
 GENERAL = 3                   # à partir de 3 appareils : événement général
+CHRONIQUE_PART = 0.25         # indisponible plus d'un quart du temps…
+CHRONIQUE_JOUR = 30           # … ou plus de 30 coupures par jour : appareil « chronique », tenu hors des regroupements
+                              # (sinon il tombe « avec » n'importe qui et fabrique de fausses coupures générales)
 APRES_DEMARRAGE_S = 300       # indisponible jusqu'à 5 min après le démarrage de HA = normal
 FIN_DEMARRAGE_S = 600
 INTERVALLE_S = 3 * 3600
@@ -243,9 +246,25 @@ def grouper(eps_app, info):
     return out
 
 
+def cycle(eps):
+    """Période (s) si les coupures reviennent comme une horloge (≥ 70 % des écarts à ± 10 % de la médiane), sinon None."""
+    d = sorted(deb for deb, _ in eps)
+    ec = sorted(b - a for a, b in zip(d, d[1:]) if b > a)
+    if len(ec) < 20:
+        return None
+    m = ec[len(ec) // 2]
+    return round(m) if m > 0 and len([e for e in ec if abs(e - m) <= m * 0.1]) >= 0.7 * len(ec) else None
+
+
 def analyser(info, eps_app, maintenant, fenetres, extra=None):
     extra = extra or {}
-    evs = grouper(eps_app, info)
+    fenetre = JOURS * 86400
+    chroniques = set()
+    for k, eps in eps_app.items():
+        dur = sum(((f or maintenant) - deb) for deb, f in eps)
+        if not info[k].get("service") and ((len(eps) >= 10 and dur >= CHRONIQUE_PART * fenetre) or len(eps) >= CHRONIQUE_JOUR * JOURS):
+            chroniques.add(k)
+    evs = grouper({k: v for k, v in eps_app.items() if k not in chroniques}, info)
     general = {}
     for e in evs:
         if len(e["cles"]) >= GENERAL:
@@ -259,6 +278,10 @@ def analyser(info, eps_app, maintenant, fenetres, extra=None):
         apps.append({"nom": d["nom"], "transport": d["transport"], "liaison": NOM_TRANSPORT.get(d["transport"], d["transport"]),
                      "integration": d["integration"], "piece": d.get("piece"), "coupures": len(eps), "avec_d_autres": general.get(k, 0),
                      "seul": len(eps) - general.get(k, 0), "duree_s": round(sum(dur)), "plus_longue_s": round(max(dur)) if dur else 0,
+                     "coupures_24h": len([1 for deb, _ in eps if deb > maintenant - 86400]),
+                     "coupures_6h": len([1 for deb, _ in eps if deb > maintenant - 6 * 3600]),
+                     "part_indisponible": round(sum(dur) / fenetre, 3), "chronique": k in chroniques,
+                     "cycle_s": cycle(eps) if k in chroniques else None,
                      "derniere": max((deb for deb, _ in eps), default=None), "en_cours_depuis": en_cours, "service": d.get("service"),
                      **({k2: v for k2, v in (extra.get(d["nom"]) or {}).items()})})
     apps.sort(key=lambda a: (-a["seul"], -a["duree_s"], a["nom"]))
@@ -273,8 +296,11 @@ def analyser(info, eps_app, maintenant, fenetres, extra=None):
     for e in evs:
         if len(e["cles"]) >= GENERAL:
             bilan[e["nature"]] = bilan.get(e["nature"], 0) + 1
+    generaux = [e for e in evs if len(e["cles"]) >= GENERAL]
+    paires = [e for e in evs if len(e["cles"]) == 2][-40:]
     an = {"maj": maintenant, "jours": JOURS, "appareils": apps, "par_liaison": par_tr, "bilan": bilan,
-          "evenements": [{k: v for k, v in e.items() if k != "cles"} for e in evs if len(e["cles"]) >= 2][-60:],
+          "evenements": [{k: v for k, v in e.items() if k != "cles"} for e in sorted(generaux + paires, key=lambda e: e["debut"])],
+          "chroniques": sorted(info[k]["nom"] for k in chroniques),
           "redemarrages_ha": len([w for w in fenetres if w[2] > maintenant - JOURS * 86400]),
           "resume": {"appareils": len(apps), "stables": len([a for a in apps if not a["coupures"]]),
                      "hors_ligne": [a["nom"] for a in apps if a["en_cours_depuis"] and maintenant - a["en_cours_depuis"] > 600 and not a["service"]],
@@ -282,6 +308,10 @@ def analyser(info, eps_app, maintenant, fenetres, extra=None):
                      "generaux": sum(bilan.values())}}
     an["recommandations"] = recommandations(an)
     return an
+
+
+def _h(t):
+    return time.strftime("%d/%m %H:%M", time.localtime(t)) if t else "?"
 
 
 def _duree(s):
@@ -301,6 +331,12 @@ def conseil(a):
             return f"passe par « {a['via']} », le maillon faible : lui imposer un autre point d'accès"
         return "Wi-Fi : vérifier son alimentation, son signal et son point d'accès (onglet Wi-Fi)"
     if t == "zigbee":
+        if a.get("interview") is False:
+            return ("son appairage n'a jamais abouti (interview Zigbee inachevée) : le ré-appairer près d'un routeur — "
+                    "« Autoriser l'appairage » dans Zigbee2MQTT, puis le bouton de l'appareil 5 s ; une pile neuve n'y change rien")
+        if a.get("en_cours_depuis") and a.get("maj", 0) - a["en_cours_depuis"] > 2 * 86400:
+            return ("il ne parle plus du tout depuis plus de 2 jours : pile vide, ou il a perdu le réseau (pile neuve → le ré-appairer "
+                    "près d'un routeur)")
         if a.get("lqi") is not None and a["lqi"] < 60:
             return f"liaison Zigbee faible ({a['lqi']}/255) : ajouter un routeur Zigbee (prise) entre lui et le reste du réseau"
         return "Zigbee : pile, ou routeur parent instable (onglet Zigbee)"
@@ -320,27 +356,55 @@ def recommandations(an):
         rec.append({"niveau": niveau, "texte": texte, "domaine": "fiabilite"})
 
     b, r = an["bilan"], an["resume"]
+    gens = [e for e in an.get("evenements") or [] if len(e["appareils"]) >= GENERAL]
+
+    def detail(nature):
+        ev = [e for e in gens if e["nature"] == nature]
+        if not ev:
+            return ""
+        freq = {}
+        for e in ev:
+            for n in e["appareils"]:
+                freq[n] = freq.get(n, 0) + 1
+        top = sorted(freq.items(), key=lambda x: -x[1])[:4]
+        return (" Dernières : " + ", ".join(_h(e["debut"]) for e in ev[-3:]) + " ; appareils le plus souvent touchés : "
+                + ", ".join(f"{n} ({c})" for n, c in top) + ".")
+
     if b.get("wifi", 0) >= 2:
-        dire("important", f"{b['wifi']} coupures Wi-Fi générales en {an['jours']} jours (3 appareils Wi-Fi ou plus tombés ensemble) : "
-                          "c'est le réseau (box / répéteurs), pas les appareils — voir l'onglet Wi-Fi.")
+        dire("important", f"{b['wifi']} coupures Wi-Fi générales en {an['jours']} jours (3 appareils Wi-Fi ou plus tombés ensemble, "
+                          "appareils chroniques mis à part) : c'est le réseau (box / répéteurs), pas les appareils — voir l'onglet Wi-Fi."
+                          + detail("wifi"))
     if b.get("zigbee", 0) >= 2:
         dire("important", f"{b['zigbee']} décrochages généraux du Zigbee en {an['jours']} jours : Zigbee2MQTT ou la clé Zigbee "
-                          "(rallonge USB 2, loin du Pi et des disques USB 3).")
+                          "(rallonge USB 2, loin du Pi et des disques USB 3)." + detail("zigbee"))
     if b.get("mqtt", 0) >= 2:
-        dire("conseil", f"{b['mqtt']} pertes générales des appareils MQTT en {an['jours']} jours : broker Mosquitto redémarré ou surchargé.")
+        dire("conseil", f"{b['mqtt']} pertes générales des appareils MQTT en {an['jours']} jours : broker Mosquitto redémarré ou surchargé."
+                        + detail("mqtt"))
     if b.get("general", 0) >= 2:
-        dire("conseil", f"{b['general']} coupures touchant des appareils de toutes sortes en {an['jours']} jours (Pi, alimentation, réseau).")
+        dire("conseil", f"{b['general']} coupures touchant des appareils de toutes sortes en {an['jours']} jours (Pi, alimentation, réseau)."
+                        + detail("general"))
     for a in an["appareils"]:
         if a["nom"] in r["hors_ligne"]:
             dire("important", f"« {a['nom']} » ({a['liaison']}) est indisponible depuis {_duree(an['maj'] - a['en_cours_depuis'])} : "
-                              + conseil(a) + ".")
+                              + conseil(dict(a, maj=an["maj"])) + ".")
+    for a in an["appareils"]:
+        if a.get("chronique") and a["nom"] not in r["hors_ligne"]:
+            cyc = (f" ; les coupures reviennent comme une horloge, toutes les {_duree(a['cycle_s'])} : l'appareil perd sa connexion et "
+                   "se reconnecte sans cesse (redémarrer l'appareil, vérifier son signal Wi-Fi)") if a.get("cycle_s") else ""
+            dire("important" if a["coupures_24h"] else "info",
+                 f"« {a['nom']} » ({a['liaison']}) est indisponible {round(a['part_indisponible'] * 100)} % du temps "
+                 f"({a['coupures']} coupures en {an['jours']} jours, dont {a['coupures_24h']} ces dernières 24 h et {a['coupures_6h']} ces "
+                 f"6 dernières heures){cyc} — {conseil(a)}.")
     n = 0
     for a in an["appareils"]:
-        if a["seul"] >= 5 and a["nom"] not in r["hors_ligne"] and not a.get("service") and n < 10:
+        if a["seul"] >= 5 and a["nom"] not in r["hors_ligne"] and not a.get("service") and not a.get("chronique") and n < 10:
             n += 1
-            dire("conseil", f"« {a['nom']} » ({a['liaison']}) : {a['seul']} coupures à lui seul en {an['jours']} jours "
-                            f"({_duree(a['duree_s'])} au total, la plus longue {_duree(a['plus_longue_s'])}) — {conseil(a)}.")
-    nuage = [a for a in an["appareils"] if a["transport"] == "nuage" and a["seul"] >= 3]
+            recent = (f" ; dont {a['coupures_24h']} ces dernières 24 h ({a['coupures_6h']} ces 6 dernières heures)" if a["coupures_24h"]
+                      else " ; aucune ces dernières 24 h")
+            dire("conseil" if a["coupures_24h"] else "info",
+                 f"« {a['nom']} » ({a['liaison']}) : {a['seul']} coupures à lui seul en {an['jours']} jours "
+                 f"({_duree(a['duree_s'])} au total, la plus longue {_duree(a['plus_longue_s'])}{recent}) — {conseil(a)}.")
+    nuage = [a for a in an["appareils"] if a["transport"] == "nuage" and a["seul"] >= 3 and not a.get("chronique")]
     if nuage:
         dire("info", "Appareils « nuage » qui décrochent : " + ", ".join(a["nom"] for a in nuage[:6])
              + " — ils dépendent d'internet et du serveur du fabricant.")

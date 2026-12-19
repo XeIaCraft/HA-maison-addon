@@ -1,3 +1,9 @@
+## 0.11.2
+- **Fiabilité : plus de fausses coupures générales.** Un appareil « chronique » (indisponible plus d'un quart du temps ou plus de 30 coupures par jour, ex. un radiateur Tuya en nuage) n'est plus compté « avec » les autres : il fabriquait de fausses coupures Wi-Fi générales. Il a sa propre conclusion, avec son **cycle** s'il décroche comme une horloge.
+- Coupures des **dernières 24 h et 6 h** pour chaque appareil (colonne « 24 h ») : un appareil réparé ne reste plus signalé comme instable sur ses 7 jours passés.
+- Les coupures générales sont toutes exportées (plus seulement les 60 derniers regroupements, noyés par les paires d'appareils instables), avec leurs dates et les appareils le plus souvent touchés.
+- Zigbee : un appareil hors ligne dont l'**appairage n'a jamais abouti** (interview inachevée) est signalé « à ré-appairer » au lieu de « pile vide » ; une profondeur 15 dans la carte (inconnue pour EmberZNet) n'est plus lue comme « 15 relais ».
+
 ## 0.11.1
 - **Zigbee : connexion sans identifiants du broker.** Quand le Supervisor ne donne pas les identifiants MQTT (cas constaté : « identifiants refusés par le broker »), l'application écoute les mêmes messages **par Home Assistant** (WebSocket `mqtt/subscribe`, celui de l'intégration MQTT) ; la carte du réseau est alors demandée par le service `mqtt.publish`. Le bandeau de l'onglet Zigbee dit « Connecté via Home Assistant ».
 - La **vraie cause** du refus du Supervisor est affichée (code HTTP et message, ou « aucun broker déclaré ») au lieu d'un message générique ; elle figure aussi dans `rapport.md`.

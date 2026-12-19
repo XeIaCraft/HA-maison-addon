@@ -66,6 +66,8 @@ def extra_fiabilite():
             v = a.get("lqi_moy_24h") if a.get("lqi_moy_24h") is not None else a.get("lqi")
             if v is not None:
                 out.setdefault(a["nom"], {})["lqi"] = v
+            if a.get("interview") is False:
+                out.setdefault(a["nom"], {})["interview"] = False
     return out
 
 

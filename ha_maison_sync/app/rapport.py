@@ -67,20 +67,26 @@ def fiabilite_md(an):
     L += ["", "## Conclusions", ""] + [f"- **{x['niveau']}** — {x['texte']}" for x in an.get("recommandations") or []]
     L += ["", "## Par liaison", "", "| Liaison | Appareils | Avec coupure | Coupures | Durée totale |", "|---|---|---|---|---|"]
     L += [f"| {k} | {v['appareils']} | {v['avec_coupure']} | {v['coupures']} | {_duree(v['duree_s'])} |" for k, v in sorted((an.get("par_liaison") or {}).items())]
-    L += ["", "## Appareils qui décrochent", "", "| Appareil | Liaison | Pièce | Coupures (seul / avec d'autres) | Durée totale | Plus longue | "
-          "Dernière | En cours depuis | Signal / LQI / via |", "|---|---|---|---|---|---|---|---|---|"]
+    if an.get("chroniques"):
+        L += ["", "Appareils chroniques (indisponibles plus d'un quart du temps ou plus de 30 coupures par jour), tenus hors des "
+              "regroupements : " + ", ".join(an["chroniques"])]
+    L += ["", "## Appareils qui décrochent", "", "| Appareil | Liaison | Pièce | Coupures (seul / avec d'autres) | 24 h | Durée totale | Plus longue | "
+          "Dernière | En cours depuis | Signal / LQI / via |", "|---|---|---|---|---|---|---|---|---|---|"]
     for a in an["appareils"]:
         if not a.get("coupures"):
             continue
         sig = " · ".join(x for x in (f"{a['rssi']} dBm" if a.get("rssi") is not None else "", f"LQI {a['lqi']}" if a.get("lqi") is not None else "",
                                      f"via {a['via']}" if a.get("via") else "") if x) or "—"
-        L.append(f"| {a['nom']} | {a['liaison']} ({a['integration']}) | {a.get('piece') or '—'} | {a['coupures']} ({a['seul']} / {a['avec_d_autres']}) | "
-                 f"{_duree(a['duree_s'])} | {_duree(a['plus_longue_s'])} | {_h(a.get('derniere'))} | {_h(a.get('en_cours_depuis'))} | {sig} |")
+        chro = f" — chronique, {round((a.get('part_indisponible') or 0) * 100)} % du temps" + (f", cycle {_duree(a['cycle_s'])}" if a.get("cycle_s") else "") if a.get("chronique") else ""
+        L.append(f"| {a['nom']} | {a['liaison']} ({a['integration']}) | {a.get('piece') or '—'} | {a['coupures']} ({a['seul']} / {a['avec_d_autres']}){chro} | "
+                 f"{a.get('coupures_24h', '?')} | {_duree(a['duree_s'])} | {_duree(a['plus_longue_s'])} | {_h(a.get('derniere'))} | {_h(a.get('en_cours_depuis'))} | {sig} |")
     ev = an.get("evenements") or []
+    gen = [e for e in ev if len(e["appareils"]) >= 3]
+    ev = gen + [e for e in ev if len(e["appareils"]) < 3][-15:]
     if ev:
-        L += ["", "## Appareils tombés ensemble", ""]
+        L += ["", "## Appareils tombés ensemble (toutes les coupures générales, puis les dernières à deux)", ""]
         L += [f"- {_h(e['debut'])} · {_duree((e['fin'] or an['maj']) - e['debut'])}{'' if e['fin'] else ' (en cours)'} · {e['nature']} · "
-              f"{len(e['appareils'])} appareils : {', '.join(e['appareils'][:12])}{' …' if len(e['appareils']) > 12 else ''}" for e in ev[-40:]]
+              f"{len(e['appareils'])} appareils : {', '.join(e['appareils'][:12])}{' …' if len(e['appareils']) > 12 else ''}" for e in ev]
     return L
 
 

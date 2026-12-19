@@ -554,15 +554,15 @@ async function fbLoad(){
     + liaisons.map(([k, v]) => '<span class="pill '+(v.avec_coupure ? 'warn' : 'ok')+'">'+esc(k)+' : '+v.avec_coupure+' / '+v.appareils+'</span>').join(''));
   h += card('Conclusions', '<div class="scroll">' + recList(r.recommandations || []) + '</div>');
   const apps = (r.appareils || []).filter(a => a.coupures);
-  const rows = apps.map(a => '<tr class="'+(a.en_cours_depuis ? 'bad' : a.seul >= 5 ? 'meh' : '')+'"><td><b>'+esc(a.nom)+'</b><div class="mut small">'+esc(a.piece || '')+'</div></td><td>'+esc(a.liaison)+'<div class="mut small">'+esc(a.integration)+'</div></td>'
-    + '<td>'+a.seul+'</td><td>'+a.avec_d_autres+'</td><td>'+dur(a.duree_s)+'</td><td>'+dur(a.plus_longue_s)+'</td><td>'+hhmm(a.derniere)+'</td>'
+  const rows = apps.map(a => '<tr class="'+(a.en_cours_depuis ? 'bad' : a.seul >= 5 ? 'meh' : '')+'"><td><b>'+esc(a.nom)+'</b><div class="mut small">'+esc(a.piece || '')+(a.chronique ? ' · <span class="ko">chronique ('+Math.round((a.part_indisponible||0)*100)+' %'+(a.cycle_s ? ', toutes les '+dur(a.cycle_s) : '')+')</span>' : '')+'</div></td><td>'+esc(a.liaison)+'<div class="mut small">'+esc(a.integration)+'</div></td>'
+    + '<td>'+a.seul+'</td><td>'+a.avec_d_autres+'</td><td>'+(a.coupures_24h != null ? a.coupures_24h : '?')+'</td><td>'+dur(a.duree_s)+'</td><td>'+dur(a.plus_longue_s)+'</td><td>'+hhmm(a.derniere)+'</td>'
     + '<td>'+(a.en_cours_depuis ? '<span class="ko">depuis '+hhmm(a.en_cours_depuis)+'</span>' : '—')+'</td>'
     + '<td class="small">'+esc([a.rssi != null ? a.rssi+' dBm' : '', a.lqi != null ? 'LQI '+a.lqi : '', a.via ? 'via '+a.via : ''].filter(Boolean).join(' · ') || '—')+'</td></tr>');
   const ev = (r.evenements || []).slice().reverse();
   const NATF = {wifi:'📶 Wi-Fi général', zigbee:'🐝 Zigbee général', mqtt:'📨 MQTT', nuage:'☁️ nuage', general:'⚡ général', plusieurs:'👥', seul:'·'};
   $('#fbBody').className = '';
   $('#fbBody').innerHTML = '<div class="grid2">'+h+'</div>'
-    + '<div style="margin-top:14px">'+card('Appareils qui décrochent ('+apps.length+')', rows.length ? tbl(['Appareil', 'Liaison', 'Seul', 'Avec d\'autres', 'Durée totale', 'Plus longue', 'Dernière', 'En cours', 'Signal'], rows) : '<div class="ok">✅ Aucun.</div>')+'</div>'
+    + '<div style="margin-top:14px">'+card('Appareils qui décrochent ('+apps.length+')', rows.length ? tbl(['Appareil', 'Liaison', 'Seul', 'Avec d\'autres', '24 h', 'Durée totale', 'Plus longue', 'Dernière', 'En cours', 'Signal'], rows) : '<div class="ok">✅ Aucun.</div>')+'</div>'
     + (ev.length ? '<div style="margin-top:14px">'+card('Appareils tombés ensemble ('+ev.length+')', '<div class="scroll"><ul class="rec">' + ev.map(e => '<li><span>'+(NATF[e.nature] || '•')+'</span><span><b>'+hhmm(e.debut)+'</b> · '+(e.fin ? dur(e.fin - e.debut) : '<span class="ko">en cours</span>')+' · '+e.appareils.length+' appareils <span class="mut">('+esc(e.appareils.slice(0, 10).join(', '))+(e.appareils.length > 10 ? '…' : '')+')</span></span></li>').join('') + '</ul></div>')+'</div>' : '');
   if(tab === 'fiab' && r.travail) fbTimer = setTimeout(fbLoad, 3000);
 }
