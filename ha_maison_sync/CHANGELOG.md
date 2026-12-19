@@ -1,3 +1,15 @@
+## 0.10.0
+- Nouveau : carte « 🌐 Réseau », diagnostic du réseau de la maison, en continu :
+  - **appareils connectés** : balayage du réseau toutes les heures (adresse IP, adresse MAC, fabricant, nom donné par la box, annonces UPnP, appareils connus de HA) ;
+  - **qui passe par quel répéteur** : un répéteur Wi-Fi remplace l'adresse MAC de ses appareils par la sienne ; plusieurs appareils derrière une même MAC, ou un appareil de HA dont la vraie MAC est remplacée, passent par ce répéteur. Les appareils qui annoncent leur point d'accès (BSSID, ESPHome…) sont rattachés directement ;
+  - **rôles** : tu indiques qui sont la box et les répéteurs (s'ils ne sont pas reconnus), renommes les appareils, choisis ceux qui sont suivis ;
+  - **canaux Wi-Fi** : la puce Wi-Fi du Pi écoute (sans se connecter) les points d'accès de la maison et des voisins : bande, canal, signal, changements de canal, recouvrement avec le canal Zigbee, canaux conseillés ;
+  - **mesure continue** (toutes les 15 s) de la box, des répéteurs, des appareils suivis et d'internet : pertes, latence, coupures. Les coupures simultanées sont regroupées et classées : box, internet (opérateur), répéteur, Wi-Fi de la box, Wi-Fi général, appareil seul ;
+  - **débit internet** mesuré par câble sur le Pi (toutes les 6 h par défaut, ≈ 15 Mo par test) : s'il est bon quand la télé rame, c'est le Wi-Fi ;
+  - **conclusions** en français : maillon faible, télé derrière un répéteur, signal trop faible, répéteur en mode routeur, plan « répéteur relié par câble + Wi-Fi de la box coupé » avec le canal à choisir.
+- « Envoyer » ajoute `exports/reseau/diagnostic.json` et `exports/reseau/rapport.md` : adresses MAC tronquées + empreinte, aucun nom de réseau Wi-Fi, téléphones et appareils inconnus seulement comptés (leur présence n'entre pas dans l'historique Git).
+- L'add-on passe en **réseau hôte** (nécessaire pour voir les adresses MAC et les annonces UPnP) ; le port de l'interface est choisi par le Supervisor. Nouvelles options `reseau_diagnostic` (activé) et `reseau_test_debit_heures` (6 ; 0 = jamais automatiquement).
+
 ## 0.9.0
 - « Appliquer » applique aussi les fichiers que le dépôt liste dans `apply_extra.json` : un fichier `esphome/<nom>.yaml` précis (firmware d'un appareil ESPHome) et des fichiers sous `www/` (servis par HA à `/local/…`, ex. l'écran du NSPanel). Jamais `secrets.yaml` ni le dossier `esphome/` entier.
 - Les fichiers binaires (ex. `.tft`) ne sont plus affichés ligne à ligne dans « Voir les modifications ».

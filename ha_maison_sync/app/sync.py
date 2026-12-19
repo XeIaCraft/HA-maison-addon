@@ -43,6 +43,8 @@ DEFAULTS = {
     "restart_after_apply": False,
     "git_user_name": "HA-maison Sync",
     "git_user_email": "ha-maison-sync@localhost",
+    "reseau_diagnostic": True,
+    "reseau_test_debit_heures": 6,
 }
 # Jamais appliqué vers HA, quoi qu'il y ait dans les options.
 FORBIDDEN_APPLY = {"secrets.yaml", "configuration.yaml", ".storage", "custom_components", ".git", ".ha-maison", "home-assistant_v2.db"}
@@ -745,6 +747,15 @@ def export_history(ex, log, repo=None, now=None):
         f"({found} entité(s) avec des données).")
 
 
+def export_reseau(o, ex, log):
+    """Diagnostic réseau (box, répéteurs, Wi-Fi) : exports/reseau/, masqué (voir reseau.masquer)."""
+    if not o.get("reseau_diagnostic", True):
+        shutil.rmtree(ex / "reseau", ignore_errors=True)
+        return
+    import reseau
+    reseau.DIAG.exporter(ex, log)
+
+
 def export(force=False):
     log = Run()
     o = ensure_repo(log)
@@ -828,6 +839,10 @@ def export(force=False):
         export_history(ex, log)
     except Exception as e:  # ne doit jamais empêcher l'envoi
         log(f"⚠️ Historique d'observation non exporté : {e}")
+    try:
+        export_reseau(o, ex, log)
+    except Exception as e:  # ne doit jamais empêcher l'envoi
+        log(f"⚠️ Diagnostic réseau non exporté : {e}")
     if full_access:
         export_total(cfg, ex, log)
     else:

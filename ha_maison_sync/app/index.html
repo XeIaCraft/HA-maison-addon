@@ -8,7 +8,7 @@
   :root{--bg:#eef2fb;--card:#fff;--fg:#1d2433;--mut:#667086;--bd:#e3e8f4;--acc:#3b66e8;--ok:#2e9e4f;--ko:#d9453f;--warn:#c77a00;--soft:#f1f3f9}
   @media (prefers-color-scheme:dark){:root{--bg:#12141c;--card:#1b1e28;--fg:#e8eaf0;--mut:#98a2b6;--bd:#2a2f3e;--acc:#6ea8ff;--soft:#242836}}
   *{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,Roboto,sans-serif;background:var(--bg);color:var(--fg);padding:16px}
-  .wrap{max-width:900px;margin:0 auto;display:grid;gap:14px}
+  .wrap{max-width:900px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
   h1{margin:0 0 2px;font-size:22px}h2{margin:0 0 10px;font-size:13px;letter-spacing:.8px;text-transform:uppercase;color:var(--mut)}
   .card{background:var(--card);border:1px solid var(--bd);border-radius:18px;padding:16px}
   .row{display:flex;gap:10px;flex-wrap:wrap}
@@ -21,6 +21,11 @@
   .pill{display:inline-block;padding:3px 10px;border-radius:99px;background:var(--soft);font-size:13px;margin:2px 4px 2px 0}
   details{margin-top:8px}summary{cursor:pointer;font-weight:600}
   ol{margin:6px 0 0 18px;padding:0}
+  .tbl{overflow-x:auto;margin-top:6px}table{border-collapse:collapse;width:100%;font-size:13.5px}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:top}th{color:var(--mut);font-weight:600;white-space:nowrap}
+  .small{font-size:12px}ul.rec{margin:6px 0 0;padding-left:20px}ul.rec li{margin:4px 0}
+  input:not([type=checkbox]),select{font:inherit;font-size:13.5px;padding:4px 6px;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--fg);max-width:100%}
+  td input:not([type=checkbox]){width:13em}@media (max-width:600px){td input:not([type=checkbox]){width:9em}}
 </style>
 </head>
 <body>
@@ -60,6 +65,18 @@
     </div>
     <div class="mut" style="margin-top:10px">Cherche les anciens réglages d'affichage (<code>input_boolean.maison_…</code>) qui ne sont plus définis dans la configuration, et les ressources de dashboards (cartes HACS) qu'aucun de tes dashboards n'utilise. Rien n'est supprimé sans ta confirmation.</div>
     <div id="cleanBody"></div>
+  </div>
+
+  <div class="card" id="reseau">
+    <h2>🌐 Réseau</h2>
+    <div class="row">
+      <button id="bNetScan" class="sec">🔍 Analyser le réseau maintenant</button>
+      <button id="bNetDebit" class="sec">⚡ Tester le débit internet</button>
+    </div>
+    <div class="mut" style="margin-top:10px">Surveille en continu la box, les répéteurs, les appareils et internet (un essai toutes les 15 s), repère qui passe par quel répéteur, écoute les canaux Wi-Fi des voisins et en tire des conclusions.
+      Dans la liste des appareils, indique qui sont tes <b>répéteurs</b> s'ils ne sont pas reconnus. Rien n'est envoyé à GitHub sans « Envoyer » ; l'export masque les adresses MAC et ne détaille pas les téléphones.</div>
+    <div id="netBody" class="mut" style="margin-top:10px">Chargement…</div>
+    <div id="netDevs"></div>
   </div>
 
   <div class="card"><h2>Journal</h2><div id="out" class="mut">Aucune action pour l'instant.</div></div>
@@ -188,6 +205,105 @@ $('#bCleanScan').onclick = async () => {
   }catch(e){ $('#cleanBody').innerHTML = '<div class="ko">❌ '+esc(e.message)+'</div>'; }
   busy(false);
 };
+
+// ───── Réseau ─────
+const escA = s => esc(s == null ? '' : s).replace(/"/g, '&quot;');
+const ROLE_NOM = {box:'box', repeteur:'répéteur', appareil:'appareil', ignorer:'ignoré'};
+const ROLES = ['', 'box', 'repeteur', 'appareil', 'ignorer'];
+const NIV = {important:'🔴', conseil:'🟠', info:'ℹ️'};
+const NAT = {box:'📦', internet:'🌍', repeteur:'📡', wifi_box:'📶', wifi:'📶', seul:'·'};
+let netData = null, netChanges = {}, netTimer = null;
+const hhmm = t => t ? new Date(t*1000).toLocaleString('fr-BE', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'}) : '—';
+const num = v => v == null ? '—' : Number(v).toLocaleString('fr-BE');
+const pct = v => v == null ? '—' : num(v) + ' %';
+const tbl = (head, rows) => '<div class="tbl"><table><thead><tr>' + head.map(h => '<th>'+h+'</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
+function statCells(st){
+  st = st || {};
+  return '<td>'+pct(st.pertes_pct)+'</td><td>'+(st.latence_ms != null ? num(st.latence_ms)+' ms' : '—')+'</td><td>'+(st.coupures != null ? st.coupures : '—')+(st.en_panne ? ' <span class="ko">● coupé</span>' : '')+'</td>';
+}
+function apDe(b){ const p = (netData.points_acces||[]).find(p => (p.bssids||[]).some(x => x.bssid === b.bssid)); return p ? p.cle : ''; }
+
+async function netLoad(complet){
+  let r;
+  try { r = await api('api/reseau'); } catch(e){ $('#netBody').innerHTML = '<div class="ko">❌ '+esc(e.message)+'</div>'; return; }
+  if(!r.ok){ $('#netBody').innerHTML = '<div class="ko">❌ '+esc(r.error)+'</div>'; return; }
+  if(r.desactive){ $('#netBody').innerHTML = 'Diagnostic désactivé (option <code>reseau_diagnostic</code> de l\'add-on).'; $('#netDevs').innerHTML = ''; return; }
+  netData = r;
+  netTop(r);
+  if(complet || !Object.keys(netChanges).length) netDevs(r);
+  clearTimeout(netTimer);
+  netTimer = setTimeout(() => { if(!document.hidden) netLoad(false); else netTimer = setTimeout(() => netLoad(false), 5000); }, r.travail ? 3000 : 30000);
+}
+
+function netTop(r){
+  const n = r.reseau || {}, b = r.bilan_7j || {}, w = r.wifi || {};
+  let h = '<div>';
+  if(r.travail) h += '<span class="pill warn">⏳ '+esc(r.travail)+' en cours…</span>';
+  h += '<span class="pill">Pi '+esc(n.ip || '?')+' ('+esc(n.type || '?')+')</span><span class="pill">Box '+esc(n.passerelle || '?')+'</span>'
+     + '<span class="pill">Dernière analyse : '+hhmm(r.decouverte)+'</span><span class="pill">Mesure : '+esc(r.methode_mesure)+'</span>'
+     + '<span class="pill">Internet 24 h : '+pct((r.internet||{}).pertes_pct)+' de pertes</span></div>';
+  if(!r.decouverte) h += '<div class="mut" style="margin-top:6px">Première analyse en cours (≈ 30 s après le démarrage)…</div>';
+  const rec = r.recommandations || [];
+  if(rec.length) h += '<div style="margin-top:12px"><b>Conclusions</b><ul class="rec">' + rec.map(x => '<li>'+NIV[x.niveau]+' '+esc(x.texte)+'</li>').join('') + '</ul></div>';
+  const pa = (r.points_acces || []).map(p => '<tr><td><b>'+esc(p.nom)+'</b><div class="mut small">'+esc(ROLE_NOM[p.role] || p.role)+(p.traduit_mac ? ' · remplace les MAC de ses appareils' : '')+'</div></td><td>'+esc(p.ip || '—')+'</td><td>'+esc(p.modele || p.fabricant || '—')+'</td><td>'
+     + ((p.bssids || []).map(x => esc(x.bande+' · canal '+(x.canal ?? '?')+' · '+(x.dbm ?? '?')+' dBm')).join('<br>') || '—')+'</td><td>'+(p.clients || []).length+'</td>'+statCells(p.stat)+'</tr>');
+  h += '<div style="margin-top:12px"><b>Box et répéteurs</b>' + (pa.length ? tbl(['Nom', 'IP', 'Modèle', 'Wi-Fi vu par le Pi', 'Appareils', 'Pertes 24 h', 'Latence', 'Coupures 24 h'], pa) : '<div class="mut">Aucun pour l\'instant.</div>') + '</div>';
+  const ev = (r.evenements || []).slice().reverse();
+  const reps = Object.entries(b.repeteurs || {}).map(([k, v]) => '<span class="pill">📡 '+esc(k)+' : '+v+'</span>').join('');
+  h += '<details'+(ev.length ? ' open' : '')+'><summary>Coupures des 7 derniers jours ('+ev.length+')</summary><div style="margin-top:6px"><span class="pill">📦 box : '+(b.box || 0)+'</span><span class="pill">🌍 internet : '+(b.internet || 0)
+     + '</span><span class="pill">📶 Wi-Fi : '+((b.wifi || 0) + (b.wifi_box || 0))+'</span>'+reps+'</div>'
+     + (ev.length ? '<ul class="rec">' + ev.slice(0, 25).map(x => '<li>'+NAT[x.nature]+' <b>'+hhmm(x.debut)+'</b> · '+(x.fin ? (Math.round(x.duree_s / 6) / 10)+' min' : '<span class="ko">en cours</span>')+' · '+esc(x.quoi)
+       + (x.appareils.length > 1 ? ' <span class="mut">('+esc(x.appareils.join(', '))+')</span>' : '')+'</li>').join('') + '</ul>' : '<div class="mut">Aucune coupure mesurée.</div>') + '</details>';
+  const aps = r.points_acces || [];
+  const maison = (w.maison || []).map(x => '<tr><td><code>'+esc(x.bssid)+'</code></td><td>'+esc(x.ssid)+'</td><td>'+esc(x.bande)+'</td><td>'+esc(x.canal ?? '?')+'</td><td>'+esc(x.dbm ?? '?')+' dBm</td><td><select class="netAp" data-b="'+escA(x.bssid)+'"><option value="">?</option>'
+     + aps.map(p => '<option value="'+escA(p.cle)+'"'+(apDe(x) === p.cle ? ' selected' : '')+'>'+esc(p.nom)+'</option>').join('') + '</select></td></tr>');
+  const vois = (w.voisins || []).map(v => '<tr><td>'+esc(v.bande)+'</td><td>'+esc(v.canal)+'</td><td>'+v.reseaux+'</td><td>'+esc(v.plus_fort_dbm ?? '?')+' dBm</td></tr>');
+  h += '<details><summary>Canaux Wi-Fi</summary>' + (w.erreur ? '<div class="warn" style="margin-top:6px">⚠️ '+esc(w.erreur)+'</div>' : '')
+     + '<div style="margin-top:6px">Réseau de la maison : <b>'+esc(r.ssid_maison || '?')+'</b> · Zigbee : canal '+esc(w.zigbee || '?')+' · canaux 2,4 GHz conseillés : <b>'+esc((w.meilleurs_canaux || []).join(', ') || '?')+'</b></div>'
+     + (maison.length ? '<div style="margin-top:8px">Points d\'accès de la maison captés par le Pi (indique qui émet quoi si « ? ») :</div>' + tbl(['BSSID', 'Nom', 'Bande', 'Canal', 'Signal', 'Émis par'], maison) : '')
+     + (vois.length ? '<div style="margin-top:8px">Réseaux des voisins par canal :</div>' + tbl(['Bande', 'Canal', 'Réseaux', 'Le plus fort'], vois) : '')
+     + ((r.changements_canal || []).length ? '<div style="margin-top:8px">Changements de canal : ' + r.changements_canal.map(c => hhmm(c[0])+' '+c[2]+'→'+c[3]).join(', ') + '</div>' : '') + '</details>';
+  const d = (r.debit || []).slice(-8).reverse();
+  h += '<details><summary>Débit internet du Pi (par câble)</summary>' + (d.length ? '<ul class="rec">' + d.map(x => '<li>'+hhmm(x.t)+' : '+(x.mbps != null ? '<b>'+num(x.mbps)+' Mbit/s</b>' : '<span class="ko">échec</span> '+esc(x.erreur || ''))+'</li>').join('') + '</ul>' : '<div class="mut">Pas encore de mesure.</div>') + '</details>';
+  if((r.journal || []).length) h += '<details><summary>Journal du diagnostic</summary><pre>'+esc(r.journal.join('\n'))+'</pre></details>';
+  $('#netBody').className = ''; $('#netBody').innerHTML = h;
+  document.querySelectorAll('.netAp').forEach(s => s.onchange = async () => {
+    const r2 = await api('api/reseau/choix', {bssid: {[s.dataset.b]: {ap: s.value}}});
+    if(!r2.ok) alert(r2.error); netLoad(false);
+  });
+}
+
+function netDevs(r){
+  const ordre = a => ({box: 0, repeteur: 1, appareil: 2, ignorer: 3})[a.role] ?? 2;
+  const apps = (r.appareils || []).slice().sort((a, b) => ordre(a) - ordre(b) || (a.via_nom || '~').localeCompare(b.via_nom || '~') || String(a.nom).localeCompare(String(b.nom)));
+  const rows = apps.map(a => {
+    const k = escA(a.cle);
+    const sel = '<select data-k="'+k+'" data-f="role">' + ROLES.map(v => '<option value="'+v+'"'+((a.role_vous ? a.role : '') === v ? ' selected' : '')+'>'+(v === '' ? 'auto : '+(ROLE_NOM[a.role_auto] || a.role_auto) : ROLE_NOM[v])+'</option>').join('') + '</select>';
+    return '<tr'+(a.role === 'ignorer' ? ' class="mut"' : '')+'><td><input data-k="'+k+'" data-f="nom" value="'+escA(a.source_nom === 'vous' ? a.nom : '')+'" placeholder="'+escA(a.nom)+'"><div class="mut small">'+esc([a.fabricant, a.modele].filter(Boolean).join(' · '))+(a.ha ? ' · connu de HA' : '')+'</div></td>'
+      + '<td>'+esc(a.ip || '—')+'<div class="mut small"><code>'+esc(a.mac || '')+'</code></div></td><td>'+sel+(a.raison_role ? '<div class="mut small">'+esc(a.raison_role)+'</div>' : '')+'</td>'
+      + '<td>'+esc(a.via_nom || (a.role === 'appareil' ? '?' : '—'))+'<div class="mut small">'+esc(a.raison_via || '')+'</div></td><td>'+(a.rssi != null ? a.rssi+' dBm' : '—')+'</td>'
+      + '<td><input type="checkbox" data-k="'+k+'" data-f="surveille"'+(a.surveille ? ' checked' : '')+(a.ip ? '' : ' disabled')+'></td>'+statCells(a.stat)+'</tr>';
+  });
+  let h = '<details open style="margin-top:12px"><summary>Appareils du réseau ('+apps.length+')</summary>'
+    + '<div class="mut small" style="margin-top:6px">Nom : laisse vide pour le nom trouvé automatiquement. Rôle : « répéteur » pour tes répéteurs, « ignorer » pour ce qui ne compte pas. « Suivi » = mesuré toutes les 15 s (les téléphones ne le sont pas par défaut).</div>'
+    + (rows.length ? tbl(['Nom', 'IP / MAC', 'Rôle', 'Passe par', 'Signal', 'Suivi', 'Pertes 24 h', 'Latence', 'Coupures 24 h'], rows) : '<div class="mut">Aucun appareil trouvé pour l\'instant.</div>')
+    + '<div class="row" style="margin-top:12px"><button id="bNetSave">💾 Enregistrer mes choix</button><span id="netSaveMsg" class="mut" style="align-self:center"></span></div></details>';
+  $('#netDevs').innerHTML = h;
+  document.querySelectorAll('#netDevs [data-k]').forEach(el => {
+    const f = () => { const c = netChanges[el.dataset.k] = netChanges[el.dataset.k] || {}; c[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value; $('#netSaveMsg').textContent = 'Modifications non enregistrées.'; };
+    el.oninput = f; el.onchange = f;
+  });
+  $('#bNetSave').onclick = async () => {
+    if(!Object.keys(netChanges).length){ $('#netSaveMsg').textContent = 'Rien à enregistrer.'; return; }
+    const r2 = await api('api/reseau/choix', {appareils: netChanges});
+    if(!r2.ok){ alert(r2.error); return; }
+    netChanges = {}; await netLoad(true); $('#netSaveMsg').textContent = '✅ ' + r2.message;
+  };
+}
+
+$('#bNetScan').onclick = async () => { const r = await api('api/reseau/analyser', {}); $('#netSaveMsg') && ($('#netSaveMsg').textContent = r.message || r.error || ''); setTimeout(() => netLoad(false), 1500); };
+$('#bNetDebit').onclick = async () => { const r = await api('api/reseau/debit', {}); alert(r.message || r.error); setTimeout(() => netLoad(false), 1500); };
+netLoad(true);
 </script>
 </body>
 </html>

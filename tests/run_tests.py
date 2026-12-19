@@ -353,5 +353,158 @@ ok(sync.extra_apply_paths(_repo5) == ["esphome/nspanel.yaml", "www/nspanel"],
    "apply_extra : seuls esphome/<fichier>.yaml et www/… sont acceptés (ni dossier esphome entier, ni secrets, ni chemin sortant)")
 ok(sync.extra_apply_paths(_pl.Path(_tf.mkdtemp())) == [], "apply_extra : absent → rien de plus")
 
+# ── diagnostic réseau (reseau.py) ──
+import re as _re
+import reseau  # noqa: E402
+
+ok(reseau.canal(2437) == (6, "2,4 GHz") and reseau.canal(5180) == (36, "5 GHz") and reseau.canal(0) == (None, "?"), "réseau : fréquence → canal")
+ok(reseau.force_vers_dbm(100) == -40 and reseau.force_vers_dbm(0) == -100 and reseau.force_vers_dbm(50) == -70, "réseau : force NetworkManager → dBm")
+ok(reseau.chevauche_zigbee(1, 11) and not reseau.chevauche_zigbee(6, 11) and reseau.chevauche_zigbee(13, 25) and not reseau.chevauche_zigbee(11, 25),
+   "réseau : recouvrement canal Wi-Fi / canal Zigbee")
+ok(reseau.mac_proche("52:c7:bf:11:11:12", "50:c7:bf:11:11:11") and reseau.mac_proche("aa:bb:cc:00:00:02", "aa:bb:cc:00:00:01")
+   and not reseau.mac_proche("50:c7:bf:11:11:11", "50:c7:bf:22:22:22") and not reseau.mac_proche("24:0a:c4:aa:aa:aa", "50:c7:bf:11:11:11"),
+   "réseau : BSSID ↔ MAC voisine du même appareil")
+_arp_txt = ("IP address       HW type     Flags       HW address            Mask     Device\n"
+            "192.168.1.1      0x1         0x2         AA:BB:CC:00:00:01     *        end0\n"
+            "192.168.1.9      0x1         0x0         00:00:00:00:00:00     *        end0\n"
+            "192.168.1.10     0x1         0x2         50:c7:bf:11:11:11     *        end0\n"
+            "172.30.32.5      0x1         0x2         02:42:ac:1e:20:05     *        hassio\n")
+ok(reseau.parse_arp(_arp_txt, "end0") == {"192.168.1.1": "aa:bb:cc:00:00:01", "192.168.1.10": "50:c7:bf:11:11:11"},
+   "réseau : table ARP (entrées incomplètes et autres interfaces ignorées)")
+ok(reseau.parse_fping("192.168.1.1 : 0.53\n192.168.1.2 : -\nICMP Host Unreachable from 192.168.1.5 for ICMP Echo sent to 192.168.1.2\n")
+   == {"192.168.1.1": 0.53, "192.168.1.2": None}, "réseau : sortie de fping")
+ok(reseau.meilleurs_canaux([{"bande": "2,4 GHz", "canal": 6, "dbm": -55}, {"bande": "2,4 GHz", "canal": 7, "dbm": -65}], 11) == [11, 6, 1],
+   "réseau : canaux conseillés (voisins forts évités, canal du Zigbee en dernier)")
+
+_fab = reseau.Fabricants(_pl.Path(_tf.mkdtemp()) / "oui.txt")
+_fab.table.update({"50C7BF": "TP-LINK TECHNOLOGIES", "AABBCC": "Sagemcom", "240AC4": "Espressif", "8C79F5": "Samsung"})
+_ARP = {"192.168.1.1": "aa:bb:cc:00:00:01",                                        # box
+        "192.168.1.10": "50:c7:bf:11:11:11", "192.168.1.20": "50:c7:bf:11:11:11", "192.168.1.21": "50:c7:bf:11:11:11",   # répéteur A + 2 clients
+        "192.168.1.11": "50:c7:bf:22:22:22", "192.168.1.30": "50:c7:bf:22:22:22", "192.168.1.31": "50:c7:bf:22:22:22",   # répéteur B + 2 clients
+        "192.168.1.40": "24:0a:c4:bb:bb:bb", "192.168.1.50": "da:11:22:33:44:55"}                                          # sur la box
+_HA = [{"nom": "Cuisine", "fabricant": "Espressif", "modele": "ESP32", "macs": ["24:0a:c4:aa:aa:aa"], "ips": ["192.168.1.20"], "domaines": ["esphome"], "bssid": None, "rssi": -59},
+       {"nom": "Télé salon", "fabricant": "Samsung", "modele": "QE55", "macs": ["8c:79:f5:33:33:33"], "ips": ["192.168.1.30"], "domaines": ["samsungtv"], "bssid": None, "rssi": None},
+       {"nom": "Badge", "fabricant": "Espressif", "modele": "ESP32", "macs": ["24:0a:c4:bb:bb:bb"], "ips": [], "domaines": ["esphome"], "bssid": None, "rssi": -85},
+       {"nom": "Téléphone A", "fabricant": "Samsung", "modele": "SM-S911B", "macs": [], "ips": ["192.168.1.31"], "domaines": ["mobile_app"], "bssid": None, "rssi": None}]
+_d = reseau.deduire(_ARP, "192.168.1.1", _HA, {}, {}, {}, {"192.168.1.10": "TP-Link RE450"}, [], _fab)
+_by = {a["nom"]: a for a in _d["appareils"]}
+_repA = next(a for a in _d["appareils"] if a["ip"] == "192.168.1.10")
+_virt = [a for a in _d["appareils"] if a.get("virtuel")]
+ok(_by.get("192.168.1.1", {}).get("role") == "box" or any(a["role"] == "box" and a["ip"] == "192.168.1.1" for a in _d["appareils"]), "réseau : la passerelle est la box")
+ok(_repA["role"] == "repeteur" and _repA["role_auto"] == "repeteur", "réseau : répéteur reconnu (MAC partagée + page « RE450 »)")
+ok(_by["Cuisine"]["via"] == _repA["cle"] and "remplacée" in _by["Cuisine"]["raison_via"], "réseau : appareil de HA dont la vraie MAC est remplacée → passe par ce répéteur")
+ok(len(_virt) == 1 and _virt[0]["mac"] == "50:c7:bf:22:22:22" and _by["Télé salon"]["via"] == _virt[0]["cle"],
+   "réseau : MAC partagée sans répéteur identifiable → point d'accès déduit, la télé passe par lui")
+ok(_by["Badge"]["via"] == "aa:bb:cc:00:00:01" and "box" in _by["Badge"]["raison_via"], "réseau : garde sa MAC alors que les répéteurs la remplacent → box")
+ok(not _by["Téléphone A"]["surveille"] and _by["Cuisine"]["surveille"] and _repA["surveille"], "réseau : suivi par défaut (pas les téléphones)")
+_an = {"decouverte": 1, "points_acces": _d["points_acces"], "appareils": _d["appareils"], "wifi": {}, "bilan_7j": {}}
+_rec = " ".join(r["texte"] for r in reseau.recommandations(_an))
+ok("Télé salon" in _rec and "Ethernet" in _rec and "choisis-le" in _rec, "réseau : conclusions (télé derrière un répéteur, répéteur à identifier)")
+
+_ch = {"appareils": {"ip:192.168.1.11": {"role": "repeteur", "nom": "Répéteur buanderie"}}}
+_pts = [{"bssid": "aa:bb:cc:00:00:02", "ssid": "MaisonWifi", "frequence": 2437, "dbm": -50},
+        {"bssid": "52:c7:bf:11:11:12", "ssid": "MaisonWifi", "frequence": 2462, "dbm": -70},
+        {"bssid": "11:22:33:44:55:66", "ssid": "Voisin", "frequence": 2412, "dbm": -60}]
+_HA[0] = dict(_HA[0], bssid="52:c7:bf:11:11:12")
+_d2 = reseau.deduire(_ARP, "192.168.1.1", _HA, _ch, {}, {}, {"192.168.1.10": "TP-Link RE450"}, _pts, _fab)
+_by2 = {a["nom"]: a for a in _d2["appareils"]}
+ok(not any(a.get("virtuel") for a in _d2["appareils"]) and _by2["Télé salon"]["via_nom"] == "Répéteur buanderie", "réseau : le choix de l'utilisateur désigne le répéteur")
+ok(_d2["ssid_maison"] == "MaisonWifi" and _by2["Cuisine"]["raison_via"].startswith("point d'accès annoncé"), "réseau : nom du réseau de la maison + BSSID annoncé par l'appareil")
+_pa2 = {p["nom"]: p for p in _d2["points_acces"]}
+ok([b["canal"] for b in _pa2[_repA["nom"]]["bssids"]] == [11] and len(_d2["bssid_sans_appareil"]) == 0, "réseau : BSSID du scan rattachés à la box / au répéteur")
+
+# mesures et regroupement des coupures
+_m = {}
+_cib = {"box": {"nom": "Box", "type": "box", "via": None}, "A": {"nom": "Rép A", "type": "repeteur", "via": "box"},
+        "c1": {"nom": "Cuisine", "type": "appareil", "via": "A"}, "b1": {"nom": "Badge", "type": "appareil", "via": "box"},
+        "b2": {"nom": "Prise", "type": "appareil", "via": "box"}, "internet": {"nom": "Internet", "type": "internet", "via": None}}
+def _serie(cle, pannes, t0=1000, fin=6000):
+    st = _m.setdefault(cle, {})
+    for t in range(t0, fin, 15):
+        reseau.ajouter_mesure(st, t, None if any(a <= t < b for a, b in pannes) else 5.0)
+_serie("box", [(3000, 3060)]); _serie("A", [(1500, 1560), (3005, 3060)]); _serie("c1", [(1510, 1600), (3000, 3060)])
+_serie("b1", [(2000, 2100), (4000, 4100), (5000, 5016)]); _serie("b2", [(4010, 4100)]); _serie("internet", [(4500, 4600)])
+_ev = reseau.evenements(_m, _cib, 6000)
+_nat = [(e["nature"], e["appareils"]) for e in _ev]
+ok(_nat == [("repeteur", ["Rép A", "Cuisine"]), ("seul", ["Badge"]), ("box", ["Rép A", "Box", "Cuisine"]), ("wifi_box", ["Badge", "Prise"]),
+            ("internet", ["Internet"])] and _ev[0]["ap"] == "Rép A" and _ev[0]["fin"] == 1600,
+   "réseau : coupures regroupées et classées (répéteur, appareil seul, box, Wi-Fi de la box, internet ; 1 essai perdu ≠ coupure)")
+_rs = reseau.resume_stat(_m["b1"], 6000)
+ok(_rs["coupures"] == 2 and 0 < _rs["pertes_pct"] < 10 and _rs["latence_ms"] == 5.0, "réseau : résumé (coupures, pertes, latence)")
+_m2 = {"x": {"pannes": [[100, None]], "dernier": 160, "echecs": 5}}
+reseau.fermer_pannes(_m2)
+ok(_m2["x"]["pannes"] == [[100, 160]] and _m2["x"]["echecs"] == 0, "réseau : coupure ouverte fermée au redémarrage de l'add-on")
+
+# appareils connus de HA (registres)
+_cfgr = _pl.Path(_tf.mkdtemp()); (_cfgr / ".storage").mkdir()
+(_cfgr / ".storage" / "core.device_registry").write_text(json.dumps({"data": {"devices": [
+    {"id": "d1", "name": "Détecteur", "manufacturer": "Espressif", "model": "ESP32", "connections": [["mac", "24:0A:C4:AA:AA:AA"]], "config_entries": ["e1"]},
+    {"id": "d2", "name": "Télé", "manufacturer": "Samsung", "connections": [], "config_entries": ["e2"]},
+    {"id": "d3", "name": "Éteint", "connections": [["mac", "00:11:22:33:44:55"]], "config_entries": [], "disabled_by": "user"}]}}))
+(_cfgr / ".storage" / "core.config_entries").write_text(json.dumps({"data": {"entries": [
+    {"entry_id": "e1", "domain": "esphome", "data": {"host": "detecteur.local"}}, {"entry_id": "e2", "domain": "samsungtv", "data": {"host": "192.168.1.30"}}]}}))
+(_cfgr / ".storage" / "core.entity_registry").write_text(json.dumps({"data": {"entities": [
+    {"entity_id": "sensor.detecteur_adresse_ip", "device_id": "d1", "platform": "esphome"},
+    {"entity_id": "sensor.detecteur_point_d_acces_wi_fi", "device_id": "d1", "platform": "esphome"},
+    {"entity_id": "sensor.detecteur_signal_wi_fi", "device_id": "d1", "platform": "esphome"}]}}))
+_et = [{"entity_id": "sensor.detecteur_adresse_ip", "state": "192.168.1.20"}, {"entity_id": "sensor.detecteur_point_d_acces_wi_fi", "state": "52:C7:BF:11:11:12"},
+       {"entity_id": "sensor.detecteur_signal_wi_fi", "state": "-61.0", "attributes": {"unit_of_measurement": "dBm"}}]
+_h = reseau.hotes_entrees(_cfgr)
+_ha = {d["nom"]: d for d in reseau.appareils_ha(_cfgr, _et, _h)}
+ok(set(_ha) == {"Détecteur", "Télé"} and _ha["Détecteur"]["ips"] == ["192.168.1.20"] and _ha["Détecteur"]["bssid"] == "52:c7:bf:11:11:12"
+   and _ha["Détecteur"]["rssi"] == -61 and _ha["Détecteur"]["macs"] == ["24:0a:c4:aa:aa:aa"] and _ha["Télé"]["ips"] == ["192.168.1.30"]
+   and "samsungtv" in _ha["Télé"]["domaines"], "réseau : appareils de HA (vraie MAC, IP, BSSID, signal ; appareils désactivés ignorés)")
+
+# service complet sans réseau : déduction, choix, synthèse, export masqué
+_dg = reseau.Diagnostic()
+_dg.etat = {"reseau": {"ip": "192.168.1.5", "cidr": "192.168.1.5/24", "passerelle": "192.168.1.1", "type": "ethernet", "iface": "end0"},
+            "arp": dict(_ARP, **{"192.168.1.60": "de:ad:be:ef:00:01"}), "ha": _HA, "dns": {"192.168.1.60": "iPhone-de-Test.home"},
+            "pages": {"192.168.1.10": "TP-Link RE450"}, "ssdp": {}, "wifi": {"t": 1, "points": _pts}, "zigbee": 11, "decouverte": 1, "ssids_ha": []}
+_dg.choix = {"appareils": {}, "bssid": {}}
+_dg._deduire()
+_r = _dg.enregistrer_choix({"appareils": {"ip:192.168.1.11": {"role": "repeteur", "nom": "  Répéteur buanderie  "}, "x": {"role": "pirate"}}})
+ok(_dg.choix["appareils"] == {"ip:192.168.1.11": {"role": "repeteur", "nom": "Répéteur buanderie"}}, "réseau : choix enregistrés (rôle inconnu ignoré, nom nettoyé)")
+_dg.enregistrer_choix({"appareils": {"ip:192.168.1.11": {"role": "", "nom": ""}}})
+ok("ip:192.168.1.11" not in _dg.choix["appareils"], "réseau : rôle « auto » et nom vide = retour au choix automatique")
+_dg.enregistrer_choix({"appareils": {"ip:192.168.1.11": {"role": "repeteur", "nom": "Répéteur buanderie"}}, "bssid": {"AA:BB:CC:00:00:02": {"ap": "aa:bb:cc:00:00:01"}}})
+_dg.mesures = {k: v for k, v in _m.items()}
+_full = _dg.analyse()
+ok(_full["wifi"]["meilleurs_canaux"][-1] == 1 and any(v["canal"] == 1 for v in _full["wifi"]["voisins"]) and _full["recommandations"],
+   "réseau : synthèse (canaux, voisins, conclusions)")
+_ex6 = _pl.Path(_tf.mkdtemp()); _lg6 = []
+_dg.exporter(_ex6, _lg6.append)
+_js = (_ex6 / "reseau" / "diagnostic.json").read_text(); _md = (_ex6 / "reseau" / "rapport.md").read_text()
+ok(not _re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", _js.lower()) and not _re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", _md.lower()),
+   "réseau : export sans aucune adresse MAC complète")
+ok("Voisin" not in _js and "MaisonWifi" not in _js and "MaisonWifi" not in _md and "(maison)" in _js, "réseau : export sans nom de réseau (voisins ni maison)")
+ok("iPhone" not in _js and "Téléphone A" not in _js and "192.168.1.60" not in _js and json.loads(_js)["appareils_personnels_par_point_d_acces"],
+   "réseau : téléphones et appareils inconnus seulement comptés (pas de présence dans l'historique Git)")
+ok("Télé salon" in _js and "Répéteur buanderie" in _md and "## Conclusions" in _md and _lg6 and "🌐" in _lg6[0], "réseau : export lisible (rapport.md)")
+_o = sync.options(); _ex7 = _pl.Path(_tf.mkdtemp()); (_ex7 / "reseau").mkdir()
+sync.export_reseau(dict(_o, reseau_diagnostic=False), _ex7, _lg6.append)
+ok(not (_ex7 / "reseau").exists(), "réseau : option désactivée → ancien export retiré")
+
+# interface : routes du diagnostic hors du verrou global
+os.environ["HA_MAISON_DEV"] = "1"
+import urllib.request as _ur  # noqa: E402
+import server  # noqa: E402
+server.reseau.DIAG = _dg
+_srv = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+threading.Thread(target=_srv.serve_forever, daemon=True).start()
+_base = f"http://127.0.0.1:{_srv.server_address[1]}/"
+_op = _ur.build_opener(_ur.ProxyHandler({}))
+server.LOCK.acquire()            # une synchronisation en cours ne bloque pas le diagnostic
+_g = json.loads(_op.open(_base + "api/reseau", timeout=10).read())
+_p = json.loads(_op.open(_ur.Request(_base + "api/reseau/choix", data=json.dumps({"appareils": {"192.168.1.40": {"surveille": False}}}).encode(),
+                                    headers={"Content-Type": "application/json"}), timeout=10).read())
+server.LOCK.release()
+ok(_g["ok"] and _g["points_acces"] and _p["ok"] and "enregistré" in _p["message"], "réseau : API de l'interface (lecture, choix) même pendant une synchronisation")
+_srv.shutdown()
+os.environ["HA_MAISON_PORT"] = ""; os.environ["HA_MAISON_HOST"] = "203.0.113.7"
+_s2 = server.serveur(); _addr = _s2.server_address; _s2.server_close()
+ok(_addr[1] == 8099 and _addr[0] == "0.0.0.0", "interface : port vide → 8099, adresse impossible → 0.0.0.0")
+html_ = (ROOT / "ha_maison_sync" / "app" / "index.html").read_text()
+ok("api/reseau" in html_ and "'/api/reseau" not in html_ and "netDevs" in html_, "interface : carte Réseau (chemins relatifs pour Ingress)")
+
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)

@@ -7,6 +7,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import reseau
 import sync
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -23,6 +24,12 @@ ACTIONS = {
     "/api/restart": lambda body: sync.restart(),
     "/api/clean_preview": lambda body: sync.clean_preview(),
     "/api/clean_apply": lambda body: sync.clean_apply(body),
+}
+# Diagnostic réseau : fil de fond séparé, jamais bloqué par une synchronisation en cours (pas de LOCK).
+RESEAU = {
+    "/api/reseau/analyser": lambda body: reseau.DIAG.lancer("analyser"),
+    "/api/reseau/debit": lambda body: reseau.DIAG.lancer("debit"),
+    "/api/reseau/choix": lambda body: reseau.DIAG.enregistrer_choix(body),
 }
 
 
@@ -58,6 +65,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+        elif u.path == "/api/reseau":
+            if not sync.options().get("reseau_diagnostic", True):
+                return self._json({"ok": True, "desactive": True})
+            try:
+                self._json({"ok": True, **reseau.DIAG.analyse()})
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
         elif u.path == "/api/status":
             refresh = parse_qs(u.query).get("refresh", ["0"])[0] == "1"
             if not LOCK.acquire(blocking=False):
@@ -72,14 +87,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._allowed():
             return
-        fn = ACTIONS.get(urlparse(self.path).path)
+        path = urlparse(self.path).path
+        fn = ACTIONS.get(path) or RESEAU.get(path)
         if not fn:
             return self._json({"ok": False, "error": "Introuvable"}, 404)
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            body = json.loads(self.rfile.read(min(n, 1_000_000)) or b"{}") if n else {}
         except ValueError:
             body = {}
+        if not isinstance(body, dict):
+            body = {}
+        if path in RESEAU:
+            try:
+                return self._json({"ok": True, **fn(body)})
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                return self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
         if not LOCK.acquire(blocking=False):
             return self._json({"ok": False, "error": "Une opération est déjà en cours."}, 409)
         try:
@@ -93,7 +117,23 @@ class Handler(BaseHTTPRequestHandler):
             LOCK.release()
 
 
+def serveur():
+    """Adresse et port donnés par run.sh (Ingress, réseau hôte) ; sinon 0.0.0.0:8099 (essais, anciennes versions)."""
+    host = (os.environ.get("HA_MAISON_HOST") or "").strip() or "0.0.0.0"
+    port = (os.environ.get("HA_MAISON_PORT") or "").strip()
+    port = int(port) if port.isdigit() and int(port) > 0 else 8099
+    try:
+        return ThreadingHTTPServer((host, port), Handler)
+    except OSError as e:
+        print(f"Écoute sur {host}:{port} impossible ({e}) : 0.0.0.0:{port}", flush=True)
+        return ThreadingHTTPServer(("0.0.0.0", port), Handler)
+
+
 if __name__ == "__main__":
-    host = os.environ.get("HA_MAISON_HOST", "0.0.0.0")
-    port = int(os.environ.get("HA_MAISON_PORT", "8099"))
-    ThreadingHTTPServer((host, port), Handler).serve_forever()
+    o = sync.options()
+    if o.get("reseau_diagnostic", True):
+        try:
+            reseau.DIAG.demarrer(o.get("reseau_test_debit_heures", 6))
+        except Exception:  # noqa: BLE001 — l'interface doit démarrer quoi qu'il arrive
+            traceback.print_exc()
+    serveur().serve_forever()
