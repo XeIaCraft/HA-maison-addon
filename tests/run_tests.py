@@ -446,7 +446,8 @@ _cfgr = _pl.Path(_tf.mkdtemp()); (_cfgr / ".storage").mkdir()
 (_cfgr / ".storage" / "core.entity_registry").write_text(json.dumps({"data": {"entities": [
     {"entity_id": "sensor.detecteur_adresse_ip", "device_id": "d1", "platform": "esphome"},
     {"entity_id": "sensor.detecteur_point_d_acces_wi_fi", "device_id": "d1", "platform": "esphome"},
-    {"entity_id": "sensor.detecteur_signal_wi_fi", "device_id": "d1", "platform": "esphome"}]}}))
+    {"entity_id": "sensor.detecteur_signal_wi_fi", "device_id": "d1", "platform": "esphome"},
+    {"entity_id": "media_player.tele", "device_id": "d2", "platform": "samsungtv"}]}}))
 _et = [{"entity_id": "sensor.detecteur_adresse_ip", "state": "192.168.1.20"}, {"entity_id": "sensor.detecteur_point_d_acces_wi_fi", "state": "52:C7:BF:11:11:12"},
        {"entity_id": "sensor.detecteur_signal_wi_fi", "state": "-61.0", "attributes": {"unit_of_measurement": "dBm"}}]
 _h = reseau.hotes_entrees(_cfgr)
@@ -454,6 +455,7 @@ _ha = {d["nom"]: d for d in reseau.appareils_ha(_cfgr, _et, _h)}
 ok(set(_ha) == {"Détecteur", "Télé"} and _ha["Détecteur"]["ips"] == ["192.168.1.20"] and _ha["Détecteur"]["bssid"] == "52:c7:bf:11:11:12"
    and _ha["Détecteur"]["rssi"] == -61 and _ha["Détecteur"]["macs"] == ["24:0a:c4:aa:aa:aa"] and _ha["Télé"]["ips"] == ["192.168.1.30"]
    and "samsungtv" in _ha["Télé"]["domaines"], "réseau : appareils de HA (vraie MAC, IP, BSSID, signal ; appareils désactivés ignorés)")
+ok(_ha["Télé"]["lecteurs"] == ["media_player.tele"] and _ha["Détecteur"]["lecteurs"] == [], "réseau : lecteurs (media_player) de chaque appareil")
 
 # service complet sans réseau : déduction, choix, synthèse, export masqué
 _dg = reseau.Diagnostic()
@@ -483,6 +485,115 @@ ok("Télé salon" in _js and "Répéteur buanderie" in _md and "## Conclusions" 
 _o = sync.options(); _ex7 = _pl.Path(_tf.mkdtemp()); (_ex7 / "reseau").mkdir()
 sync.export_reseau(dict(_o, reseau_diagnostic=False), _ex7, _lg6.append)
 ok(not (_ex7 / "reseau").exists(), "réseau : option désactivée → ancien export retiré")
+
+# 0.10.1 : mémoire des appareils, télés en veille, appareils muets au ping, classement, taux par point d'accès, débit
+_vus = {"192.168.1.20": ["24:0a:c4:aa:aa:aa", 1000.0], "192.168.1.21": ["50:c7:bf:11:11:11", 1000.0],
+        "192.168.1.22": ["24:0a:c4:cc:cc:cc", 1000.0], "192.168.1.23": ["24:0a:c4:dd:dd:dd", 1000.0 - 90000]}
+_arpN = {"192.168.1.10": "50:c7:bf:11:11:11", "192.168.1.30": "50:c7:bf:11:11:11", "192.168.1.25": "24:0a:c4:aa:aa:aa"}
+_fu, _vu, _abs = reseau.fusion_vus(_vus, _arpN, 2000.0)
+ok(set(_abs) == {"192.168.1.21", "192.168.1.22"} and _fu["192.168.1.21"] == "50:c7:bf:11:11:11" and "192.168.1.20" not in _fu
+   and "192.168.1.23" not in _vu and _vu["192.168.1.25"] == ["24:0a:c4:aa:aa:aa", 2000.0],
+   "réseau : appareil absent d'un balayage gardé 24 h (oublié s'il a changé d'adresse ou après 24 h)")
+_dA = reseau.deduire({"192.168.1.1": "aa:bb:cc:00:00:01", "192.168.1.40": "24:0a:c4:bb:bb:bb"}, "192.168.1.1", _HA, {}, {}, {}, {},
+                     [{"bssid": "aa:bb:cc:00:00:05", "ssid": "Proximus-Public", "frequence": 5180, "dbm": -40},
+                      {"bssid": "aa:bb:cc:00:00:02", "ssid": "MaisonWifi", "frequence": 2437, "dbm": -60}], _fab, ["MaisonWifi"],
+                     {"192.168.1.40": 1500.0})
+_boxA = next(p for p in _dA["points_acces"] if p["role"] == "box")
+ok(next(a for a in _dA["appareils"] if a["ip"] == "192.168.1.40")["vu_le"] == 1500.0
+   and sorted((b["canal"], b["autre_reseau"]) for b in _boxA["bssids"]) == [(6, False), (36, True)],
+   "réseau : absent marqué « vu le » ; autre réseau de la box (invités, hotspot) rattaché à elle")
+ok(reseau.est_tele({"domaines": ["samsungtv"]}) and not reseau.est_tele({"nom": "Lumière TV", "domaines": ["wiz"]}),
+   "réseau : télé reconnue à son intégration (pas « Lumière TV »)")
+
+_cibE = {"box": {"nom": "Box", "type": "box", "via": None}, "R": {"nom": "Rép", "type": "repeteur", "via": "box"},
+         "a": {"nom": "A", "type": "appareil", "via": "box"}, "b": {"nom": "B", "type": "appareil", "via": "R"},
+         "c": {"nom": "C", "type": "appareil", "via": None}, "d": {"nom": "D", "type": "appareil", "via": None},
+         "internet": {"nom": "Internet", "type": "internet", "via": None}}
+def _evs(pannes):
+    m = {k: {"pannes": [list(x) for x in v]} for k, v in pannes.items()}
+    return [(e["nature"], e["appareils"]) for e in reseau.evenements(m, _cibE, 9000)]
+ok(_evs({"c": [(100, 200)], "d": [(110, 200)]}) == [("plusieurs", ["C", "D"])]
+   and _evs({"a": [(100, 200)], "b": [(110, 200)]})[0][0] == "wifi"
+   and _evs({"a": [(100, 200)], "c": [(105, 200)], "d": [(110, 200)]})[0][0] == "wifi"
+   and _evs({"internet": [(100, 200)], "c": [(110, 200)]}) == [("seul", ["C"])],
+   "réseau : « Wi-Fi général » seulement avec 2 points d'accès ou 3 appareils ; deux appareils = « peut-être un hasard »")
+
+_sv = {"pannes": [[1000, None]], "echecs": 9}
+reseau.appliquer_veille(_sv, 1100, 1200)
+_sv2 = {"pannes": [[500, None]], "echecs": 9}
+reseau.appliquer_veille(_sv2, 1100, 1200)
+ok(_sv["pannes"] == [] and _sv["echecs"] == 0 and _sv2["pannes"] == [[500, 1100]], "réseau : télé éteinte → coupure de l'extinction effacée")
+
+_mt = {"x": {"type": "appareil", "nom": "Cuisine"}, "y": {"type": "appareil", "nom": "Prise"}, "p": {"type": "appareil", "nom": "Tél", "prive": True}}
+for i in range(240 * 4):                       # 4 h sur chaque point d'accès
+    tt = 100000 + i * 15
+    reseau.compter_ap(_mt["x"], tt, "R", None if i % 10 == 0 else 3.0, i % 40 == 0)
+    reseau.compter_ap(_mt["x"], tt + 30000, "K", 3.0 if i % 200 else None, False)
+    reseau.compter_ap(_mt["y"], tt, "K", 3.0, False)
+    reseau.compter_ap(_mt["p"], tt, "R", None, False)
+_tx = reseau.taux_par_ap(_mt, {"R": "Répéteur buanderie", "K": "Répéteur cuisine"}, 140000)
+ok(_tx["appareils"]["Cuisine"]["Répéteur buanderie"]["pertes_pct"] == 10.0 and _tx["appareils"]["Cuisine"]["Répéteur buanderie"]["coupures_h"] == 6.0
+   and "Tél" not in _tx["appareils"] and _tx["points"]["Répéteur buanderie"]["heures"] == 4.0,
+   "réseau : pertes et coupures par appareil et par point d'accès (appareils personnels exclus)")
+_anT = {"points_acces": [{"nom": "Répéteur buanderie", "role": "repeteur", "ip": "192.168.1.11", "clients": ["x"], "stat": {"mesures": 5000, "pertes_pct": 0.0, "coupures": 0}},
+                         {"nom": "Répéteur cuisine", "role": "repeteur", "ip": "192.168.1.10", "clients": ["x"], "stat": {"mesures": 5000, "pertes_pct": 0.0, "coupures": 0}}],
+        "appareils": [], "wifi": {}, "bilan_7j": {}, "par_point_d_acces": dict(_tx, points=dict(_tx["points"], **{"Répéteur buanderie": dict(_tx["points"]["Répéteur buanderie"], heures=8.0)}))}
+_recT = " ".join(r["texte"] for r in reseau.recommandations(_anT))
+ok("« Répéteur buanderie » répond lui-même sans faute mais perd ses appareils" in _recT and "impose-lui « Répéteur cuisine »" in _recT,
+   "réseau : conclusions « répéteur qui perd ses appareils » et « imposer le bon point d'accès »")
+_recZ = " ".join(r["texte"] for r in reseau.recommandations({"wifi": {"zigbee": 11, "meilleurs_canaux": [11, 6, 1]}, "bilan_7j": {}}))
+ok("canal Wi-Fi 11" in _recZ and "recouvre le canal Wi-Fi 1," in _recZ, "réseau : conseil de canal sans confusion Wi-Fi / Zigbee")
+
+class _Rep:
+    def __init__(self, n): self.n = n
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def read(self, k):
+        k = min(k, self.n); self.n -= k; return b"\0" * k
+def _ouvrir(req):
+    if "cloudflare" in req.full_url:
+        raise _ur.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+    return _Rep(3_000_000)
+import urllib.request as _ur  # noqa: E402
+_db = reseau.test_debit(ouvrir=_ouvrir)
+_db0 = reseau.test_debit(ouvrir=lambda req: (_ for _ in ()).throw(OSError("pas de réseau")))
+ok(_db.get("source") == "proof.ovh.net" and _db["mbps"] > 0 and _db["octets"] >= 2_900_000 and "erreur" in _db0 and "speed.cloudflare.com" in _db0["erreur"],
+   "réseau : test de débit, source suivante si Cloudflare refuse (403)")
+ok(reseau.choisir_port("x", sonde=lambda ip, port, to: 5.0 if port == 443 else None) == 443
+   and reseau.choisir_port("x", sonde=lambda ip, port, to: None) is None, "réseau : port TCP d'un appareil qui ignore le ping")
+
+_dgM = reseau.Diagnostic()
+_dgM.etat = {"deduit": {"appareils": [
+    {"cle": "s", "ip": "192.168.1.70", "nom": "Sonnette", "role": "appareil", "surveille": True, "via": "box", "domaines": ["tapo_control"], "ha": True},
+    {"cle": "k", "ip": "192.168.1.71", "nom": "Caméra", "role": "appareil", "surveille": True, "via": "box", "domaines": ["onvif"], "ha": True},
+    {"cle": "tv", "ip": "192.168.1.72", "nom": "Télé", "role": "appareil", "surveille": True, "via": "box", "domaines": ["samsungtv"], "ha": True,
+     "lecteurs": ["media_player.tele"]},
+    {"cle": "e", "ip": "192.168.1.73", "nom": "Éteint", "role": "appareil", "surveille": True, "via": "box", "domaines": ["esphome"], "ha": True}], "points_acces": [], "bssid_sans_appareil": []}}
+_now = _time.time()
+for _k, _rt in (("s", lambda i: 3.0 if i % 50 == 0 else None), ("k", lambda i: 3.0 if i % 50 == 0 else None), ("e", lambda i: None)):
+    _dgM.mesures[_k] = {}
+    for _i in range(200):
+        reseau.ajouter_mesure(_dgM.mesures[_k], _now - 3000 + _i * 15, _rt(_i))
+_chg = _dgM.regler_mesures({"192.168.1.70", "192.168.1.71", "192.168.1.73"}, choisir=lambda ip: 443 if ip.endswith(".70") else None)
+_cM = _dgM.cibles()
+ok(_chg == {"s": _chg["s"], "k": _chg["k"]} and _chg["s"]["methode"] == "tcp" and _chg["k"]["methode"] == "aucune" and "s" not in _dgM.mesures
+   and _cM["s"]["port"] == 443 and "k" not in _cM and "e" in _cM and "e" in _dgM.mesures,
+   "réseau : appareil muet au ping → TCP, sinon plus mesuré ; un appareil vraiment éteint reste mesuré (vraie coupure)")
+_appels = []
+reseau.etats_lecteurs = lambda ids: {"media_player.tele": ("off", _now - 30)}
+class _SondeF:
+    methode = "fping"
+    def mesurer(self, ips, timeout_ms=800, tcp=None):
+        _appels.append((sorted(ips), dict(tcp or {}))); return {ip: None for ips_ in [ips] for ip in ips_}
+_dgM.sonde = _SondeF()
+_dgM.mesures["tv"] = {"pannes": [[_now - 60, None]], "v2": True}
+_dgM.mesurer()
+ok("192.168.1.72" not in _appels[-1][0] and _appels[-1][1] == {"192.168.1.70": 443} and _dgM.mesures["tv"]["pannes"] == []
+   and _dgM.mesures["tv"].get("veille"), "réseau : télé éteinte d'après HA pas mesurée ; sonnette mesurée en TCP")
+_anM = _dgM.analyse()
+_mes = {a["nom"]: a.get("mesure") for a in _anM["appareils"]}
+ok(_mes == {"Sonnette": "TCP port 443", "Caméra": "impossible", "Télé": "télé éteinte (pas mesurée)", "Éteint": None}
+   and "ne répond ni au ping ni en TCP" in " ".join(r["texte"] for r in _anM["recommandations"]), "réseau : mode de mesure affiché")
 
 # interface : routes du diagnostic hors du verrou global
 os.environ["HA_MAISON_DEV"] = "1"

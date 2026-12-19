@@ -1,3 +1,16 @@
+## 0.10.1
+- Diagnostic réseau, corrections après le premier export :
+  - un appareil absent d'un balayage (micro-coupure au mauvais moment) reste connu 24 h, marqué « vu à … » (le détecteur de la cuisine avait disparu de la liste) ;
+  - **télé éteinte ≠ coupure** : quand HA dit la télé éteinte (« off » / « standby »), elle n'est pas mesurée ; ses anciennes « coupures » sont effacées ;
+  - **appareils qui ignorent le ping** (sonnette Tapo : 98 % de pertes alors qu'elle marche) : mesurés par connexion TCP (port 80, 443, 554…), sinon plus mesurés ; leurs fausses coupures sont effacées ; ping ré-essayé chaque semaine ;
+  - « Wi-Fi général » seulement si au moins 2 points d'accès ou 3 appareils décrochent ensemble ; 2 appareils = « peut-être un hasard » ;
+  - télé reconnue à son intégration (samsungtv, webostv…) et non à son nom (« Lumière TV » n'est pas une télé) ;
+  - test de débit : Cloudflare refusait (403) ; source suivante (OVH, puis Hetzner) en cas de refus, 25 Mo ou 15 s au plus ;
+  - les autres réseaux émis par la box (invités, hotspot) lui sont rattachés et ne comptent plus comme voisins ; fabricant des réseaux voisins par canal ;
+  - nom du réseau de la maison pris d'abord chez les appareils de HA (plus le réseau invité de la box) ;
+  - **pertes par point d'accès** (7 jours) : où chaque appareil suivi décroche selon le répéteur qu'il utilise ; conclusions « répéteur qui répond bien mais perd ses appareils » et « imposer le bon point d'accès » ;
+  - conseil de canal reformulé (le numéro de canal Zigbee n'est pas celui du Wi-Fi).
+
 ## 0.10.0
 - Nouveau : carte « 🌐 Réseau », diagnostic du réseau de la maison, en continu :
   - **appareils connectés** : balayage du réseau toutes les heures (adresse IP, adresse MAC, fabricant, nom donné par la box, annonces UPnP, appareils connus de HA) ;

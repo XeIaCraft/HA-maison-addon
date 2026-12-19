@@ -20,7 +20,7 @@
 | `full_access` | **Accès total** (désactivé par défaut) : envoie en lecture seule, dans `exports/total/`, tous les fichiers texte/JSON de ta config et tout `.storage`, coordonnées comprises. Les VALEURS de mots de passe / jetons sont masquées (`<masqué>`). Jamais envoyés : jetons d'authentification de HA et du cloud (`.storage/auth*`, `cloud`, `onboarding`, `mobile_app`), valeurs de `secrets.yaml`, bases de données |
 | `restart_after_apply` | Redémarrer HA après chaque application |
 | `reseau_diagnostic` | Diagnostic du réseau (carte « 🌐 Réseau ») : activé par défaut |
-| `reseau_test_debit_heures` | Test du débit internet toutes les N heures (≈ 15 Mo par test ; 0 = seulement sur demande) |
+| `reseau_test_debit_heures` | Test du débit internet toutes les N heures (au plus 25 Mo ou 15 s par test ; 0 = seulement sur demande) |
 
 ## Nettoyage
 Carte « Nettoyage » : détecte les helpers `input_boolean.maison_*` orphelins et les ressources Lovelace inutilisées (ex. apexcharts-card), puis les supprime après ta confirmation (cases à cocher). `card-mod` et `browser_mod` sont protégées. Les ressources retirées sont journalisées dans `/data/deleted_resources.json`. Ferme et rouvre l'application HA ensuite.
@@ -32,9 +32,13 @@ Carte « 🌐 Réseau » : l'application surveille la box, les répéteurs, les 
 
 1. **Box et répéteurs** : la box est reconnue seule (passerelle). Un répéteur qui remplace les adresses MAC de ses appareils est repéré automatiquement ; sinon, dans « Appareils du réseau », choisis le rôle **répéteur** pour chacun et donne-leur un nom (ex. « Répéteur cuisine »), puis **💾 Enregistrer mes choix**.
 2. **Canaux Wi-Fi** : la puce Wi-Fi du Pi doit être **activée** (Paramètres → Système → Réseau → wlan0) ; elle n'a pas besoin d'être connectée, elle écoute seulement. Sans elle, les canaux restent inconnus (le reste fonctionne).
-3. **Coupures** : regroupées et classées (box, internet, répéteur, Wi-Fi de la box, Wi-Fi général, appareil seul). Il faut quelques jours de mesures pour des conclusions solides.
+3. **Coupures** : regroupées et classées (box, internet, répéteur, Wi-Fi de la box, Wi-Fi général, deux appareils, appareil seul). Il faut quelques jours de mesures pour des conclusions solides.
+   - une **télé éteinte** d'après HA (lecteur multimédia « off » / « standby ») n'est pas mesurée : en veille, elle ne répond plus ;
+   - un appareil qui **ignore le ping** (sonnette, caméra…) est mesuré par connexion TCP ; s'il ne répond pas non plus en TCP, il n'est plus mesuré (le ping est ré-essayé chaque semaine) ;
+   - un appareil absent d'un balayage (micro-coupure) reste dans la liste 24 h ;
+   - **pertes par point d'accès** : pour les appareils qui donnent leur point d'accès à HA (ESPHome…), où ils décrochent selon le répéteur utilisé.
 4. **Débit** : mesuré par câble sur le Pi. Bon débit pendant que la télé rame = problème de Wi-Fi (ou de la télé), pas d'internet.
 
-Rien ne sort de la maison sauf : la liste des fabricants (IEEE, une fois par mois), le fichier de test de débit (Cloudflare) et, à « Envoyer », `exports/reseau/` (MAC tronquées + empreinte, aucun nom de réseau, téléphones et appareils inconnus seulement comptés).
+Rien ne sort de la maison sauf : la liste des fabricants (IEEE, une fois par mois), le fichier de test de débit (Cloudflare, sinon OVH ou Hetzner) et, à « Envoyer », `exports/reseau/` (MAC tronquées + empreinte, aucun nom de réseau, téléphones et appareils inconnus seulement comptés).
 
 L'application tourne en **réseau hôte** depuis la 0.10.0 (nécessaire pour voir les adresses MAC des appareils) ; son interface n'accepte toujours que le Supervisor (Ingress).

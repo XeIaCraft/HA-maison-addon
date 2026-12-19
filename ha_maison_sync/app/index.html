@@ -211,7 +211,7 @@ const escA = s => esc(s == null ? '' : s).replace(/"/g, '&quot;');
 const ROLE_NOM = {box:'box', repeteur:'répéteur', appareil:'appareil', ignorer:'ignoré'};
 const ROLES = ['', 'box', 'repeteur', 'appareil', 'ignorer'];
 const NIV = {important:'🔴', conseil:'🟠', info:'ℹ️'};
-const NAT = {box:'📦', internet:'🌍', repeteur:'📡', wifi_box:'📶', wifi:'📶', seul:'·'};
+const NAT = {box:'📦', internet:'🌍', repeteur:'📡', wifi_box:'📶', wifi:'📶', plusieurs:'👥', seul:'·'};
 let netData = null, netChanges = {}, netTimer = null;
 const hhmm = t => t ? new Date(t*1000).toLocaleString('fr-BE', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'}) : '—';
 const num = v => v == null ? '—' : Number(v).toLocaleString('fr-BE');
@@ -246,25 +246,30 @@ function netTop(r){
   const rec = r.recommandations || [];
   if(rec.length) h += '<div style="margin-top:12px"><b>Conclusions</b><ul class="rec">' + rec.map(x => '<li>'+NIV[x.niveau]+' '+esc(x.texte)+'</li>').join('') + '</ul></div>';
   const pa = (r.points_acces || []).map(p => '<tr><td><b>'+esc(p.nom)+'</b><div class="mut small">'+esc(ROLE_NOM[p.role] || p.role)+(p.traduit_mac ? ' · remplace les MAC de ses appareils' : '')+'</div></td><td>'+esc(p.ip || '—')+'</td><td>'+esc(p.modele || p.fabricant || '—')+'</td><td>'
-     + ((p.bssids || []).map(x => esc(x.bande+' · canal '+(x.canal ?? '?')+' · '+(x.dbm ?? '?')+' dBm')).join('<br>') || '—')+'</td><td>'+(p.clients || []).length+'</td>'+statCells(p.stat)+'</tr>');
+     + ((p.bssids || []).map(x => esc(x.bande+' · canal '+(x.canal ?? '?')+' · '+(x.dbm ?? '?')+' dBm'+(x.autre_reseau ? ' (autre réseau)' : ''))).join('<br>') || '—')+'</td><td>'+(p.clients || []).length+'</td>'+statCells(p.stat)+'</tr>');
   h += '<div style="margin-top:12px"><b>Box et répéteurs</b>' + (pa.length ? tbl(['Nom', 'IP', 'Modèle', 'Wi-Fi vu par le Pi', 'Appareils', 'Pertes 24 h', 'Latence', 'Coupures 24 h'], pa) : '<div class="mut">Aucun pour l\'instant.</div>') + '</div>';
+  const tx = r.par_point_d_acces || {}, txRows = [];
+  Object.entries(tx.appareils || {}).sort().forEach(([n, par]) => Object.entries(par).sort().forEach(([ap, x]) => txRows.push([n, ap, x])));
+  Object.entries(tx.points || {}).sort().forEach(([ap, x]) => txRows.push(['<b>tous</b>', ap, x]));
+  if(txRows.length) h += '<details><summary>Pertes par point d\'accès (7 jours)</summary><div class="mut small" style="margin-top:6px">Où chaque appareil suivi décroche, selon le point d\'accès qu\'il utilisait (d\'après HA).</div>'
+     + tbl(['Appareil', 'Point d\'accès', 'Heures', 'Pertes', 'Coupures', 'Par heure'], txRows.map(([n, ap, x]) => '<tr><td>'+(n.startsWith('<b>') ? n : esc(n))+'</td><td>'+esc(ap)+'</td><td>'+num(x.heures)+'</td><td>'+pct(x.pertes_pct)+'</td><td>'+x.coupures+'</td><td>'+(x.coupures_h != null ? num(x.coupures_h) : '—')+'</td></tr>')) + '</details>';
   const ev = (r.evenements || []).slice().reverse();
   const reps = Object.entries(b.repeteurs || {}).map(([k, v]) => '<span class="pill">📡 '+esc(k)+' : '+v+'</span>').join('');
   h += '<details'+(ev.length ? ' open' : '')+'><summary>Coupures des 7 derniers jours ('+ev.length+')</summary><div style="margin-top:6px"><span class="pill">📦 box : '+(b.box || 0)+'</span><span class="pill">🌍 internet : '+(b.internet || 0)
-     + '</span><span class="pill">📶 Wi-Fi : '+((b.wifi || 0) + (b.wifi_box || 0))+'</span>'+reps+'</div>'
-     + (ev.length ? '<ul class="rec">' + ev.slice(0, 25).map(x => '<li>'+NAT[x.nature]+' <b>'+hhmm(x.debut)+'</b> · '+(x.fin ? (Math.round(x.duree_s / 6) / 10)+' min' : '<span class="ko">en cours</span>')+' · '+esc(x.quoi)
+     + '</span><span class="pill">📶 Wi-Fi : '+((b.wifi || 0) + (b.wifi_box || 0))+'</span>'+(b.plusieurs ? '<span class="pill">👥 deux appareils : '+b.plusieurs+'</span>' : '')+reps+'</div>'
+     + (ev.length ? '<ul class="rec">' + ev.slice(0, 25).map(x => '<li>'+NAT[x.nature]+' <b>'+hhmm(x.debut)+'</b> · '+(x.fin ? num(Math.round(x.duree_s / 6) / 10)+' min' : '<span class="ko">en cours</span>')+' · '+esc(x.quoi)
        + (x.appareils.length > 1 ? ' <span class="mut">('+esc(x.appareils.join(', '))+')</span>' : '')+'</li>').join('') + '</ul>' : '<div class="mut">Aucune coupure mesurée.</div>') + '</details>';
   const aps = r.points_acces || [];
   const maison = (w.maison || []).map(x => '<tr><td><code>'+esc(x.bssid)+'</code></td><td>'+esc(x.ssid)+'</td><td>'+esc(x.bande)+'</td><td>'+esc(x.canal ?? '?')+'</td><td>'+esc(x.dbm ?? '?')+' dBm</td><td><select class="netAp" data-b="'+escA(x.bssid)+'"><option value="">?</option>'
      + aps.map(p => '<option value="'+escA(p.cle)+'"'+(apDe(x) === p.cle ? ' selected' : '')+'>'+esc(p.nom)+'</option>').join('') + '</select></td></tr>');
-  const vois = (w.voisins || []).map(v => '<tr><td>'+esc(v.bande)+'</td><td>'+esc(v.canal)+'</td><td>'+v.reseaux+'</td><td>'+esc(v.plus_fort_dbm ?? '?')+' dBm</td></tr>');
+  const vois = (w.voisins || []).map(v => '<tr><td>'+esc(v.bande)+'</td><td>'+esc(v.canal)+'</td><td>'+v.reseaux+'</td><td>'+esc(v.plus_fort_dbm ?? '?')+' dBm</td><td class="small">'+esc((v.fabricants || []).join(', '))+'</td></tr>');
   h += '<details><summary>Canaux Wi-Fi</summary>' + (w.erreur ? '<div class="warn" style="margin-top:6px">⚠️ '+esc(w.erreur)+'</div>' : '')
      + '<div style="margin-top:6px">Réseau de la maison : <b>'+esc(r.ssid_maison || '?')+'</b> · Zigbee : canal '+esc(w.zigbee || '?')+' · canaux 2,4 GHz conseillés : <b>'+esc((w.meilleurs_canaux || []).join(', ') || '?')+'</b></div>'
      + (maison.length ? '<div style="margin-top:8px">Points d\'accès de la maison captés par le Pi (indique qui émet quoi si « ? ») :</div>' + tbl(['BSSID', 'Nom', 'Bande', 'Canal', 'Signal', 'Émis par'], maison) : '')
-     + (vois.length ? '<div style="margin-top:8px">Réseaux des voisins par canal :</div>' + tbl(['Bande', 'Canal', 'Réseaux', 'Le plus fort'], vois) : '')
+     + (vois.length ? '<div style="margin-top:8px">Réseaux des voisins par canal :</div>' + tbl(['Bande', 'Canal', 'Réseaux', 'Le plus fort', 'Fabricants'], vois) : '')
      + ((r.changements_canal || []).length ? '<div style="margin-top:8px">Changements de canal : ' + r.changements_canal.map(c => hhmm(c[0])+' '+c[2]+'→'+c[3]).join(', ') + '</div>' : '') + '</details>';
   const d = (r.debit || []).slice(-8).reverse();
-  h += '<details><summary>Débit internet du Pi (par câble)</summary>' + (d.length ? '<ul class="rec">' + d.map(x => '<li>'+hhmm(x.t)+' : '+(x.mbps != null ? '<b>'+num(x.mbps)+' Mbit/s</b>' : '<span class="ko">échec</span> '+esc(x.erreur || ''))+'</li>').join('') + '</ul>' : '<div class="mut">Pas encore de mesure.</div>') + '</details>';
+  h += '<details><summary>Débit internet du Pi (par câble)</summary>' + (d.length ? '<ul class="rec">' + d.map(x => '<li>'+hhmm(x.t)+' : '+(x.mbps != null ? '<b>'+num(x.mbps)+' Mbit/s</b>'+(x.source ? ' <span class="mut small">('+esc(x.source)+')</span>' : '') : '<span class="ko">échec</span> '+esc(x.erreur || ''))+'</li>').join('') + '</ul>' : '<div class="mut">Pas encore de mesure.</div>') + '</details>';
   if((r.journal || []).length) h += '<details><summary>Journal du diagnostic</summary><pre>'+esc(r.journal.join('\n'))+'</pre></details>';
   $('#netBody').className = ''; $('#netBody').innerHTML = h;
   document.querySelectorAll('.netAp').forEach(s => s.onchange = async () => {
@@ -280,9 +285,9 @@ function netDevs(r){
     const k = escA(a.cle);
     const sel = '<select data-k="'+k+'" data-f="role">' + ROLES.map(v => '<option value="'+v+'"'+((a.role_vous ? a.role : '') === v ? ' selected' : '')+'>'+(v === '' ? 'auto : '+(ROLE_NOM[a.role_auto] || a.role_auto) : ROLE_NOM[v])+'</option>').join('') + '</select>';
     return '<tr'+(a.role === 'ignorer' ? ' class="mut"' : '')+'><td><input data-k="'+k+'" data-f="nom" value="'+escA(a.source_nom === 'vous' ? a.nom : '')+'" placeholder="'+escA(a.nom)+'"><div class="mut small">'+esc([a.fabricant, a.modele].filter(Boolean).join(' · '))+(a.ha ? ' · connu de HA' : '')+'</div></td>'
-      + '<td>'+esc(a.ip || '—')+'<div class="mut small"><code>'+esc(a.mac || '')+'</code></div></td><td>'+sel+(a.raison_role ? '<div class="mut small">'+esc(a.raison_role)+'</div>' : '')+'</td>'
+      + '<td>'+esc(a.ip || '—')+'<div class="mut small"><code>'+esc(a.mac || '')+'</code>'+(a.vu_le ? '<br>absent du dernier balayage, vu '+hhmm(a.vu_le) : '')+'</div></td><td>'+sel+(a.raison_role ? '<div class="mut small">'+esc(a.raison_role)+'</div>' : '')+'</td>'
       + '<td>'+esc(a.via_nom || (a.role === 'appareil' ? '?' : '—'))+'<div class="mut small">'+esc(a.raison_via || '')+'</div></td><td>'+(a.rssi != null ? a.rssi+' dBm' : '—')+'</td>'
-      + '<td><input type="checkbox" data-k="'+k+'" data-f="surveille"'+(a.surveille ? ' checked' : '')+(a.ip ? '' : ' disabled')+'></td>'+statCells(a.stat)+'</tr>';
+      + '<td><input type="checkbox" data-k="'+k+'" data-f="surveille"'+(a.surveille ? ' checked' : '')+(a.ip ? '' : ' disabled')+'>'+(a.mesure ? '<div class="mut small">'+esc(a.mesure === 'impossible' ? 'ne répond ni au ping ni en TCP : pas mesuré' : a.mesure)+'</div>' : '')+'</td>'+statCells(a.stat)+'</tr>';
   });
   let h = '<details open style="margin-top:12px"><summary>Appareils du réseau ('+apps.length+')</summary>'
     + '<div class="mut small" style="margin-top:6px">Nom : laisse vide pour le nom trouvé automatiquement. Rôle : « répéteur » pour tes répéteurs, « ignorer » pour ce qui ne compte pas. « Suivi » = mesuré toutes les 15 s (les téléphones ne le sont pas par défaut).</div>'
