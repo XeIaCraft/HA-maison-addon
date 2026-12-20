@@ -1,3 +1,6 @@
+## 0.12.4
+- `reseau_test_debit_heures` accepte jusqu'à **168 h** (une semaine) au lieu de 48 : un test tous les 2 ou 3 jours suffit quand la ligne est stable (25 Mo par test).
+
 ## 0.12.3
 - **Chromecast et Google Home** enfin reconnus dans le diagnostic Wi-Fi et sur la carte : HA ne garde pas leur adresse, l'application la demande au réseau (mDNS) et les relie à l'appareil de HA par leur identifiant. Ils sont mesurés (pertes, coupures) et on voit par quel point d'accès ils passent.
 - **Adaptateur eBUS** reconnu à son nom : suivi et détaillé dans l'export comme un appareil de la maison (il n'est pas un appareil de HA, il était compté avec les appareils inconnus).

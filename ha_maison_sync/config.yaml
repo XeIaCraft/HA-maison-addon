@@ -1,5 +1,5 @@
 name: HA-maison Sync
-version: "0.12.3"
+version: "0.12.4"
 slug: ha_maison_sync
 description: Envoie ta config Home Assistant vers GitHub (pour que Claude la consulte) et applique ses modifications en un clic, avec sauvegarde et retour arrière.
 url: https://github.com/XeIaCraft/HA-maison-addon
@@ -60,7 +60,7 @@ schema:
   git_user_name: str
   git_user_email: str
   reseau_diagnostic: bool?
-  reseau_test_debit_heures: int(0,48)?
+  reseau_test_debit_heures: int(0,168)?
   zigbee_diagnostic: bool?
   fiabilite_diagnostic: bool?
   charge_diagnostic: bool?

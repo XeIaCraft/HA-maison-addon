@@ -20,7 +20,7 @@
 | `full_access` | **Accès total** (désactivé par défaut) : envoie en lecture seule, dans `exports/total/`, tous les fichiers texte/JSON de ta config et tout `.storage`, coordonnées comprises. Les VALEURS de mots de passe / jetons sont masquées (`<masqué>`). Jamais envoyés : jetons d'authentification de HA et du cloud (`.storage/auth*`, `cloud`, `onboarding`, `mobile_app`), valeurs de `secrets.yaml`, bases de données |
 | `restart_after_apply` | Redémarrer HA après chaque application |
 | `reseau_diagnostic` | Diagnostic du réseau (carte « 🌐 Réseau ») : activé par défaut |
-| `reseau_test_debit_heures` | Test du débit internet toutes les N heures (au plus 25 Mo ou 15 s par test ; 0 = seulement sur demande) |
+| `reseau_test_debit_heures` | Test du débit internet (par câble, depuis le Pi) toutes les N heures, jusqu'à 168 (une semaine) ; au plus 25 Mo ou 15 s par test ; 0 = seulement sur demande. Un test a aussi lieu 15 min après chaque démarrage de l'application |
 | `zigbee_diagnostic` | Diagnostic Zigbee / MQTT (onglet Zigbee) : écoute du broker MQTT en lecture ; activé par défaut |
 | `fiabilite_diagnostic` | Fiabilité de tous les appareils d'après l'historique de HA (onglet Fiabilité) ; activé par défaut |
 | `charge_diagnostic` | Charge du Raspberry Pi, de HA et des add-ons, tension du secteur (onglet Charge du Pi) ; activé par défaut |

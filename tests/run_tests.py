@@ -1059,6 +1059,10 @@ for _k, _v in zip(("HA_MAISON_WS_URL", "HA_MAISON_WS_TOKEN"), _ws_avant):
     else:
         os.environ[_k] = _v
 
+_cfgy = yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text(encoding="utf-8"))
+ok(_cfgy["schema"]["reseau_test_debit_heures"] == "int(0,168)?" and _cfgy["options"]["reseau_test_debit_heures"] == 6,
+   "option du test de débit : jusqu'à une semaine (72 h = tous les 3 jours possible), 6 h par défaut")
+
 # ───────── 0.12.3 : Chromecast / Google Home par mDNS, adaptateur eBUS reconnu ─────────
 import struct as _struct  # noqa: E402
 
