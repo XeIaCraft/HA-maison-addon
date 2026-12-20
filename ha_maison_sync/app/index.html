@@ -56,18 +56,25 @@
     .tile .more{display:none}.tile h2{font-size:11.5px;margin-bottom:4px}.tile button.small{padding:5px 9px;font-size:12px}}
   .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:14px}.kv b{font-weight:600}
   :root{--zb:#d9822b}@media (prefers-color-scheme:dark){:root{--zb:#f0a531}}
-  .map svg{display:block;width:100%;height:auto;touch-action:none;user-select:none;-webkit-user-select:none}
-  #carteWrap.zoom svg{width:220%}
-  .map .room{fill:var(--soft)}.map .room.out{fill:none;stroke:var(--bd);stroke-width:3;stroke-dasharray:10 10}
-  .map .wall{stroke:var(--mut);stroke-width:7;stroke-linecap:round;fill:none;opacity:.5}.map .outer{fill:none;stroke:var(--fg);stroke-width:11;opacity:.55}
-  .map .door{stroke:var(--card);stroke-width:9}.map .stair{fill:none;stroke:var(--mut);stroke-width:2;opacity:.4}
-  .map .rname{fill:var(--mut);font-size:24px;font-weight:600;pointer-events:none}.map .fname{fill:var(--fg);font-size:30px;font-weight:700}
-  .map .lk{fill:none;stroke-width:5;opacity:.8;stroke-linecap:round}.map .lk.wifi,.map .lk.liaison{stroke-dasharray:12 9}.map .lk.maillage{stroke-width:3;opacity:.4}
+  .map svg{display:block;width:100%;height:auto;touch-action:pan-x pan-y pinch-zoom;user-select:none;-webkit-user-select:none}
+  #carteWrap.zoom svg{width:220%}#carteWrap.dep svg{touch-action:none}
+  .map .room{fill:var(--soft)}.map .room.out{fill:none;stroke:var(--bd);stroke-width:2px;stroke-dasharray:6 6;vector-effect:non-scaling-stroke}
+  .map .wall{stroke:var(--mut);stroke-width:3px;stroke-linecap:round;fill:none;opacity:.5;vector-effect:non-scaling-stroke}
+  .map .outer{fill:none;stroke:var(--fg);stroke-width:5px;opacity:.55;vector-effect:non-scaling-stroke}
+  .map .door{stroke:var(--card);stroke-width:7px;vector-effect:non-scaling-stroke}.map .stair{fill:none;stroke:var(--mut);stroke-width:1px;opacity:.4;vector-effect:non-scaling-stroke}
+  .map .rname{fill:var(--mut);font-weight:600;pointer-events:none;paint-order:stroke;stroke:var(--soft);stroke-width:3px;vector-effect:non-scaling-stroke}.map .fname{fill:var(--fg);font-weight:700}
+  .map .lk{fill:none;stroke-width:2.5px;opacity:.8;stroke-linecap:round;vector-effect:non-scaling-stroke}.map .lk.wifi,.map .lk.liaison{stroke-dasharray:6 5}
+  .map .lk.maillage{stroke-width:1.5px;opacity:.45}
   .map .s-ok{stroke:var(--ok)}.map .s-meh{stroke:var(--warn)}.map .s-bad{stroke:var(--ko)}.map .s-off,.map .s-inconnu,.map .s-veille{stroke:var(--mut)}
-  .map .nd{cursor:pointer}.map .nd .f{stroke-width:5}.map .nd.wifi .f{stroke:var(--acc)}.map .nd.zigbee .f{stroke:var(--zb)}
+  .map .nd{cursor:pointer}.map .nd .f{stroke-width:2.5px;vector-effect:non-scaling-stroke}.map .nd.wifi .f{stroke:var(--acc)}.map .nd.zigbee .f{stroke:var(--zb)}
+  .map .nd .hit{fill:transparent;stroke:none}
   .map .f-ok{fill:var(--ok)}.map .f-meh{fill:var(--warn)}.map .f-bad{fill:var(--ko)}.map .f-off,.map .f-inconnu,.map .f-veille{fill:var(--mut)}
-  .map .nd.sel .f{stroke:var(--fg);stroke-width:8}.map .nname{fill:var(--fg);font-size:19px;paint-order:stroke;stroke:var(--card);stroke-width:5px;pointer-events:none}
-  .map .tray{fill:none;stroke:var(--bd);stroke-width:3;stroke-dasharray:8 8}.map .dim{opacity:.15}
+  .map .nd.sel .f{stroke:var(--fg);stroke-width:4px}.map .nname{fill:var(--fg);paint-order:stroke;stroke:var(--card);pointer-events:none}
+  .map .tray{fill:none;stroke:var(--bd);stroke-width:2px;stroke-dasharray:6 6;vector-effect:non-scaling-stroke}.map .dim{opacity:.15}
+  #carteNote:empty{display:none}#carteNote{margin:0 4px 8px}
+  #carteInfo .x{float:right;background:none;border:0;color:var(--mut);font-size:20px;padding:0 4px;line-height:1}
+  @media (max-width:700px){#carteInfo{position:sticky;bottom:8px;z-index:4;max-height:45vh;overflow:auto;box-shadow:0 6px 24px rgba(0,0,0,.25)}
+    #carteInfo.vide{position:static;box-shadow:none}.carteAide{display:none}}
   .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--mut);margin-top:8px}.legend i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:4px;vertical-align:-1px}
   .spark{width:100%;height:120px;display:block}.spark .g{stroke:var(--bd);stroke-width:1}.spark .c{fill:none;stroke:var(--acc);stroke-width:2}.spark .t{fill:none;stroke:var(--zb);stroke-width:1.5;stroke-dasharray:4 3}
   .spark text{fill:var(--mut);font-size:10px}
@@ -134,22 +141,26 @@
 <section class="tab" id="t-carte">
   <div class="card">
     <div class="row">
-      <label class="pill"><input type="checkbox" id="cWifi" checked> 📶 Wi-Fi</label>
-      <label class="pill"><input type="checkbox" id="cZb" checked> 🐝 Zigbee</label>
-      <label class="pill"><input type="checkbox" id="cMesh"> Maillage entre relais</label>
-      <label class="pill"><input type="checkbox" id="cNoms"> Noms</label>
-      <label class="pill"><input type="checkbox" id="cDep"> ✋ Déplacer</label>
+      <label class="pill"><input type="checkbox" id="cWifi" checked autocomplete="off"> 📶 Wi-Fi</label>
+      <label class="pill"><input type="checkbox" id="cZb" checked autocomplete="off"> 🐝 Zigbee</label>
+      <label class="pill"><input type="checkbox" id="cMesh" autocomplete="off"> Maillage</label>
+      <label class="pill"><input type="checkbox" id="cNoms" autocomplete="off"> Noms</label>
+      <label class="pill"><input type="checkbox" id="cDep" autocomplete="off"> ✋ Déplacer</label>
+      <button class="sec small" id="bTourne">↻ Tourner</button>
       <button class="sec small" id="bZoom">🔍 Agrandir</button>
       <span id="carteHead" class="mut small"></span>
     </div>
-    <div class="legend"><span><i style="background:var(--ok)"></i>bon</span><span><i style="background:var(--warn)"></i>moyen</span><span><i style="background:var(--ko)"></i>mauvais</span>
-      <span><i style="background:var(--mut)"></i>hors ligne / inconnu</span><span>■ box · ◆ répéteur · ⬢ coordinateur Zigbee · ● appareil (gros = relais Zigbee)</span>
-      <span>contour <b style="color:var(--acc)">bleu</b> = Wi-Fi, <b style="color:var(--zb)">orange</b> = Zigbee · pointillés = Wi-Fi, trait plein = Zigbee</span></div>
-    <div class="mut small" style="margin-top:6px">Chaque appareil est posé dans la pièce de sa zone de HA ; un trait le relie à sa box / son répéteur (Wi-Fi) ou à son relais Zigbee (couleur = qualité de la liaison).
-      Touche un appareil pour le détail. « Déplacer » : glisse-le à sa vraie place (gardé), ou dans le cadre « À placer » pour le remettre dans sa pièce.</div>
+    <details style="margin-top:8px"><summary class="small">Légende</summary>
+      <div class="legend"><span><i style="background:var(--ok)"></i>bon</span><span><i style="background:var(--warn)"></i>moyen</span><span><i style="background:var(--ko)"></i>mauvais</span>
+        <span><i style="background:var(--mut)"></i>hors ligne / inconnu</span><span>■ box · ◆ répéteur · ⬢ coordinateur Zigbee · ● appareil (gros = relais Zigbee)</span>
+        <span>contour <b style="color:var(--acc)">bleu</b> = Wi-Fi, <b style="color:var(--zb)">orange</b> = Zigbee · pointillés = Wi-Fi, trait plein = Zigbee</span></div>
+      <div class="mut small" style="margin-top:6px">Chaque appareil est posé dans la pièce de sa zone de HA (ou celle que nomme l'appareil) ; un trait le relie à sa box / son répéteur (Wi-Fi) ou à son relais Zigbee (couleur = qualité de la liaison).
+        Touche un appareil pour le détail. « Déplacer » : glisse-le à sa vraie place (gardé), ou dans le cadre « À placer » pour le remettre dans sa pièce ; pendant ce mode, la carte ne défile plus au doigt.
+        « Tourner » : plan pivoté d'un quart de tour (automatique sur un téléphone en portrait).</div>
+    </details>
   </div>
-  <div class="card" style="padding:8px"><div id="carteWrap" class="map" style="overflow:auto"><div id="carteSvg" class="mut" style="padding:8px">Chargement…</div></div></div>
-  <div class="card" id="carteInfo"><h2>Détail</h2><div class="mut">Touche un appareil sur la carte.</div></div>
+  <div class="card" style="padding:8px"><div id="carteNote" class="small"></div><div id="carteWrap" class="map" style="overflow:auto"><div id="carteSvg" class="mut" style="padding:8px">Chargement…</div></div></div>
+  <div class="card vide" id="carteInfo"></div>
 </section>
 
 <!-- ───── Wi-Fi ───── -->
@@ -702,11 +713,15 @@ async function chLoad(){
 loaders.charge = () => chLoad();
 
 // ───── Carte ─────
-let crData = null, crTimer = null, crSel = null, crGlisse = null, crGeo = null;
+let crData = null, crTimer = null, crSel = null, crGlisse = null, crGeo = null, crAppui = null;
 const R_NOEUD = {box: 26, repeteur: 26, coordinateur: 26, routeur: 17, wifi: 17, zigbee: 12};
-function crForme(n, x, y){
-  const r = R_NOEUD[n.type] || 14, cl = 'f f-'+n.etat;
-  if(n.type === 'box') return '<rect class="'+cl+'" x="'+(x-r)+'" y="'+(y-r)+'" width="'+2*r+'" height="'+2*r+'" rx="6"/>';
+const R_MIN_PX = {box: 9, repeteur: 9, coordinateur: 9, routeur: 7, wifi: 7, zigbee: 5.5};
+const stock = {get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }, set(k, v){ try { localStorage.setItem(k, v); } catch(e){} }};
+const portrait = () => window.innerWidth < 700 && window.innerHeight > window.innerWidth;
+let crTourne = stock.get('carteTourne') != null ? stock.get('carteTourne') === '1' : portrait();
+function crForme(n, x, y, r){
+  const cl = 'f f-'+n.etat;
+  if(n.type === 'box') return '<rect class="'+cl+'" x="'+(x-r)+'" y="'+(y-r)+'" width="'+2*r+'" height="'+2*r+'" rx="'+(r/4)+'"/>';
   if(n.type === 'repeteur') return '<path class="'+cl+'" d="M'+x+' '+(y-r*1.25)+'L'+(x+r*1.25)+' '+y+'L'+x+' '+(y+r*1.25)+'L'+(x-r*1.25)+' '+y+'Z"/>';
   if(n.type === 'coordinateur'){ let d = ''; for(let i = 0; i < 6; i++){ const a = Math.PI/3*i + Math.PI/6; d += (i ? 'L' : 'M')+(x + r*1.15*Math.cos(a)).toFixed(1)+' '+(y + r*1.15*Math.sin(a)).toFixed(1); } return '<path class="'+cl+'" d="'+d+'Z"/>'; }
   return '<circle class="'+cl+'" cx="'+x+'" cy="'+y+'" r="'+r+'"/>';
@@ -714,95 +729,124 @@ function crForme(n, x, y){
 function crRendu(){
   const d = crData; if(!d) return;
   const plan = d.plan, montrer = {wifi: $('#cWifi').checked, zigbee: $('#cZb').checked}, mesh = $('#cMesh').checked, noms = $('#cNoms').checked;
-  const EC = 70, HT = 46;
-  const W = Math.max(...plan.etages.map(e => e.vb[2]), 600);
+  const rot = crTourne, EC = 60, HT = 50;
+  const taille = e => rot ? [e.vb[3], e.vb[2]] : [e.vb[2], e.vb[3]];
+  const W = Math.max(600, ...plan.etages.map(e => taille(e)[0]));
+  const largeur = ($('#carteWrap').clientWidth || 800) * ($('#carteWrap').classList.contains('zoom') ? 2.2 : 1);
+  const k = Math.max(0.05, largeur / W), px = v => v / k;            // px(v) : v pixels d'écran en unités du dessin
+  const fs = (u, mini) => Math.max(u, px(mini)).toFixed(1);
   const aPlacer = d.noeuds.filter(n => n.place === 'a_placer' && montrer[n.reseau]);
-  const parLigne = Math.max(1, Math.floor((W - 40) / 120)), hTray = aPlacer.length ? 70 + Math.ceil(aPlacer.length / parLigne) * 90 : 80;
-  const yTray = 0; let y = hTray + 10; const geo = {_tray: {y0: 0, y1: hTray}};
-  plan.etages.forEach(e => { const [vx, vy, vw, vh] = e.vb; geo[e.cle] = {dx: -vx, dy: y + HT - vy, y0: y, y1: y + HT + vh, nom: e.nom}; y += HT + vh + EC; });
+  const pas = Math.max(120, px(70)), parLigne = Math.max(1, Math.floor((W - 40) / pas));
+  const hTray = aPlacer.length ? px(46) + 40 + Math.ceil(aPlacer.length / parLigne) * pas : Math.max(80, px(44));
+  let y = hTray + 10; const geo = {_tray: {y0: 0, y1: hTray}};
+  plan.etages.forEach(e => {
+    const [vx, vy, vw, vh] = e.vb, [, h] = taille(e), y0 = y, oy = y + HT;
+    geo[e.cle] = {y0, y1: oy + h,
+      versEcran: rot ? (x, yy) => [vy + vh - yy, oy + x - vx] : (x, yy) => [x - vx, oy + yy - vy],
+      versPlan: rot ? (X, Y) => [Y - oy + vx, vy + vh - X] : (X, Y) => [X + vx, Y - oy + vy],
+      transform: rot ? 'translate('+(vy + vh)+','+(oy - vx)+') rotate(90)' : 'translate('+(-vx)+','+(oy - vy)+')'};
+    y = oy + h + EC;
+  });
   crGeo = geo;
   const pos = {};
-  aPlacer.forEach((n, i) => pos[n.cle] = [40 + 60 + (i % parLigne) * 120, yTray + 80 + Math.floor(i / parLigne) * 90]);
-  d.noeuds.forEach(n => { if(n.place !== 'a_placer' && geo[n.etage]) pos[n.cle] = [n.x + geo[n.etage].dx, n.y + geo[n.etage].dy]; });
+  aPlacer.forEach((n, i) => pos[n.cle] = [40 + pas / 2 + (i % parLigne) * pas, px(46) + 40 + pas / 2 + Math.floor(i / parLigne) * pas]);
+  d.noeuds.forEach(n => { if(n.place !== 'a_placer' && geo[n.etage] && n.x != null && n.y != null) pos[n.cle] = geo[n.etage].versEcran(n.x, n.y); });
   const P = pts => pts.map(p => p[0]+','+p[1]).join(' ');
-  let s = '';
+  let s = '<rect class="tray" x="10" y="10" width="'+(W - 20)+'" height="'+(hTray - 20)+'" rx="14"/><text class="fname" x="30" y="'+(10 + px(26))+'" style="font-size:'+fs(24, 14)+'px">'
+    + (aPlacer.length ? 'À placer ('+aPlacer.length+')' : 'À placer — glisse ici un appareil pour le remettre dans sa pièce')+'</text>';
   plan.etages.forEach(e => {
     const g = geo[e.cle];
-    s += '<g transform="translate('+g.dx+','+g.dy+')">';
-    s += '<text class="fname" x="'+(e.vb[0] + 10)+'" y="'+(e.vb[1] - 12)+'">'+esc(e.nom)+'</text>';
+    s += '<text class="fname" x="10" y="'+(g.y0 + HT - 12)+'" style="font-size:'+fs(30, 16)+'px">'+esc(e.nom)+'</text><g transform="'+g.transform+'">';
     (e.pieces || []).forEach(p => { s += '<polygon class="room'+(p.dehors ? ' out' : '')+'" points="'+P(p.poly)+'"/>'; });
     if(e.escalier) s += '<polygon class="stair" points="'+P(e.escalier)+'"/>';
     (e.murs || []).forEach(m => { s += '<polyline class="wall" points="'+P(m)+'"/>'; });
     if(e.contour) s += '<polygon class="outer" points="'+P(e.contour)+'"/>';
     (e.portes || []).forEach(m => { s += '<polyline class="door" points="'+P(m)+'"/>'; });
     (e.pieces || []).forEach(p => { const xs = p.poly.map(q => q[0]), ys = p.poly.map(q => q[1]);
-      const [lx, ly] = p.lab || [(Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys) + 30];
-      s += '<text class="rname" x="'+lx+'" y="'+(p.lab ? ly : ly)+'" text-anchor="middle">'+esc(p.nom)+'</text>'; });
+      const tf = +fs(24, 11);                                       // nom en haut de la pièce TELLE QU'AFFICHÉE
+      const [lx, ly] = p.lab || (rot ? [Math.min(...xs) + tf * 1.1, (Math.min(...ys) + Math.max(...ys)) / 2] : [(Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys) + Math.max(30, tf * 1.2)]);
+      s += '<text class="rname" x="'+lx+'" y="'+ly+'" text-anchor="middle" style="font-size:'+fs(24, 11)+'px"'+(rot ? ' transform="rotate(-90 '+lx+' '+ly+')"' : '')+'>'+esc(p.nom)+'</text>'; });
     s += '</g>';
   });
-  s = '<rect class="tray" x="10" y="'+(yTray + 10)+'" width="'+(W - 20)+'" height="'+(hTray - 20)+'" rx="14"/><text class="fname" x="30" y="'+(yTray + 48)+'" style="font-size:24px">À placer'+(aPlacer.length ? ' ('+aPlacer.length+') : glisse-les à leur place avec « Déplacer »' : ' — glisse ici un appareil pour le remettre dans sa pièce')+'</text>' + s;
-  const vis = n => montrer[n.reseau];
+  const vis = n => montrer[n.reseau] && pos[n.cle];
   const parCle = Object.fromEntries(d.noeuds.map(n => [n.cle, n]));
   d.liens.forEach(l => {
     const a = parCle[l.de], b = parCle[l.a];
-    if(!a || !b || !vis(a) || !vis(b) || !pos[l.de] || !pos[l.a] || (l.type === 'maillage' && !mesh)) return;
+    if(!a || !b || !vis(a) || !vis(b) || (l.type === 'maillage' && !mesh)) return;
     const dim = crSel && l.de !== crSel && l.a !== crSel ? ' dim' : '';
-    s += '<line class="lk '+l.type+' s-'+l.etat+dim+'" x1="'+pos[l.de][0]+'" y1="'+pos[l.de][1]+'" x2="'+pos[l.a][0]+'" y2="'+pos[l.a][1]+'"><title>'+esc(a.nom+' → '+b.nom+(l.texte ? ' : '+l.texte : ''))+'</title></line>';
+    s += '<line class="lk '+l.type+' s-'+l.etat+dim+'" x1="'+pos[l.de][0]+'" y1="'+pos[l.de][1]+'" x2="'+pos[l.a][0]+'" y2="'+pos[l.a][1]+'"/>';
   });
   const ordre = {zigbee: 0, routeur: 1, wifi: 2, coordinateur: 3, repeteur: 4, box: 5};
-  d.noeuds.filter(n => vis(n) && pos[n.cle]).sort((a, b) => (ordre[a.type] ?? 0) - (ordre[b.type] ?? 0)).forEach(n => {
-    const [x, y] = pos[n.cle];
+  const visibles = d.noeuds.filter(vis).sort((a, b) => (ordre[a.type] ?? 0) - (ordre[b.type] ?? 0));
+  visibles.forEach(n => {
+    const [x, yy] = pos[n.cle], r = Math.max(R_NOEUD[n.type] || 14, px(R_MIN_PX[n.type] || 6));
     const voisin = crSel && (n.cle === crSel || d.liens.some(l => (l.de === crSel && l.a === n.cle) || (l.a === crSel && l.de === n.cle)));
-    s += '<g class="nd '+n.reseau+(n.cle === crSel ? ' sel' : '')+(crSel && !voisin ? ' dim' : '')+'" data-k="'+escA(n.cle)+'">'+crForme(n, x, y)
-      + '<title>'+esc(n.nom)+'</title>' + (noms || n.cle === crSel || n.place === 'a_placer' ? '<text class="nname" x="'+x+'" y="'+(y + (R_NOEUD[n.type] || 14) + 20)+'" text-anchor="middle">'+esc(n.nom.length > 22 ? n.nom.slice(0, 21)+'…' : n.nom)+'</text>' : '') + '</g>';
+    const nom = String(n.nom || '?'), f = fs(19, 11);
+    s += '<g class="nd '+n.reseau+(n.cle === crSel ? ' sel' : '')+(crSel && !voisin ? ' dim' : '')+'" data-k="'+escA(n.cle)+'">'
+      + '<circle class="hit" cx="'+x+'" cy="'+yy+'" r="'+Math.max(r * 1.3, px(20))+'"/>' + crForme(n, x, yy, r)
+      + (noms || n.cle === crSel || n.place === 'a_placer' ? '<text class="nname" x="'+x+'" y="'+(yy + r * 1.3 + +f)+'" text-anchor="middle" style="font-size:'+f+'px;stroke-width:'+(f / 4).toFixed(1)+'px">'
+        + esc(nom.length > 22 ? nom.slice(0, 21)+'…' : nom)+'</text>' : '') + '</g>';
   });
   const H = y - EC + 20;
   $('#carteSvg').className = ''; $('#carteSvg').innerHTML = '<svg id="crSvg" viewBox="0 0 '+W+' '+H+'">'+s+'</svg>';
+  const total = d.noeuds.length;
+  $('#carteNote').innerHTML = !montrer.wifi && !montrer.zigbee ? '<span class="warn">Wi-Fi et Zigbee décochés : aucun appareil affiché.</span>'
+    : !total ? '<span class="warn">Aucun appareil reçu : '+esc(d.vide || 'le diagnostic Wi-Fi et le Zigbee n\'ont pas encore de données (attends le premier balayage, quelques minutes après le démarrage).')+'</span>'
+    : !visibles.length ? '<span class="warn">Aucun appareil à afficher avec ces cases.</span>'
+    : $('#cDep').checked ? '✋ Mode Déplacer : glisse un appareil. La carte ne défile plus au doigt : décoche « Déplacer » pour faire défiler.' : '';
   const svg = $('#crSvg');
   const pt = ev => { const p = svg.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY; return p.matrixTransform(svg.getScreenCTM().inverse()); };
-  svg.querySelectorAll('.nd').forEach(g => {
-    g.addEventListener('pointerdown', ev => {
-      const k = g.dataset.k;
-      if($('#cDep').checked){ ev.preventDefault(); g.setPointerCapture(ev.pointerId); crGlisse = {k, g, p0: pt(ev), bouge: false}; }
-      else { crSel = crSel === k ? null : k; crInfo(); crRendu(); }
-    });
-    g.addEventListener('pointermove', ev => {
-      if(!crGlisse || crGlisse.k !== g.dataset.k) return;
-      const p = pt(ev), dx = p.x - crGlisse.p0.x, dy = p.y - crGlisse.p0.y;
-      if(Math.abs(dx) + Math.abs(dy) > 4) crGlisse.bouge = true;
-      g.setAttribute('transform', 'translate('+dx+','+dy+')');
-    });
-    g.addEventListener('pointerup', async ev => {
-      if(!crGlisse || crGlisse.k !== g.dataset.k) return;
+  const choisir = k => { crSel = k && crSel !== k ? k : null; crInfo(); crRendu(); };
+  svg.addEventListener('pointerdown', ev => {
+    const g = ev.target.closest && ev.target.closest('.nd');
+    crAppui = {x: ev.clientX, y: ev.clientY, k: g ? g.dataset.k : null};
+    if(g && $('#cDep').checked){ ev.preventDefault(); g.setPointerCapture(ev.pointerId); crGlisse = {k: g.dataset.k, g, p0: pt(ev), bouge: false}; }
+  });
+  svg.addEventListener('pointermove', ev => {
+    if(!crGlisse) return;
+    const p = pt(ev), dx = p.x - crGlisse.p0.x, dy = p.y - crGlisse.p0.y;
+    if(Math.abs(dx) + Math.abs(dy) > px(4)) crGlisse.bouge = true;
+    crGlisse.g.setAttribute('transform', 'translate('+dx+','+dy+')');
+  });
+  svg.addEventListener('pointercancel', () => { crAppui = null; if(crGlisse){ crGlisse = null; crRendu(); } });
+  svg.addEventListener('pointerup', async ev => {
+    const ap = crAppui; crAppui = null;
+    if(crGlisse){
       const gl = crGlisse; crGlisse = null;
-      if(!gl.bouge){ crSel = crSel === gl.k ? null : gl.k; crInfo(); crRendu(); return; }
+      if(!gl.bouge){ choisir(gl.k); return; }
       const p = pt(ev), n = parCle[gl.k];
       let corps;
       if(p.y < crGeo._tray.y1) corps = {cle: gl.k, retirer: true};
       else {
         const e = plan.etages.find(e => p.y < crGeo[e.cle].y1 + EC / 2) || plan.etages[plan.etages.length - 1];
-        corps = {cle: gl.k, etage: e.cle, x: Math.round(p.x - crGeo[e.cle].dx), y: Math.round(p.y - crGeo[e.cle].dy)};
+        const [x, yy] = crGeo[e.cle].versPlan(p.x, p.y);
+        corps = {cle: gl.k, etage: e.cle, x: Math.round(x), y: Math.round(yy)};
         Object.assign(n, {etage: e.cle, x: corps.x, y: corps.y, place: 'manuel'});
       }
       crSel = gl.k;
       const r = await api('api/carte/positions', corps);
       if(!r.ok) alert(r.error);
       if(corps.retirer) await crLoad(); else { crRendu(); crInfo(); }
-    });
+      return;
+    }
+    if(!ap || Math.abs(ev.clientX - ap.x) + Math.abs(ev.clientY - ap.y) > 10) return;     // c'était un glissement du doigt
+    if(ap.k) choisir(ap.k); else if(crSel) choisir(null);
   });
 }
 function crInfo(){
-  const n = crData && crData.noeuds.find(n => n.cle === crSel);
-  if(!n){ $('#carteInfo').innerHTML = '<h2>Détail</h2><div class="mut">Touche un appareil sur la carte.</div>'; return; }
+  const n = crData && crData.noeuds.find(n => n.cle === crSel), box = $('#carteInfo');
+  box.classList.toggle('vide', !n);
+  if(!n){ box.innerHTML = '<h2>Détail</h2><div class="mut">Touche un appareil sur la carte.</div>'; return; }
   const TYPE = {box: 'box', repeteur: 'répéteur Wi-Fi', wifi: 'appareil Wi-Fi', coordinateur: 'coordinateur Zigbee', routeur: 'relais Zigbee (routeur)', zigbee: 'appareil Zigbee (sur pile / terminal)'};
   const ETAT = {ok: '<span class="ok">bon</span>', meh: '<span class="warn">moyen</span>', bad: '<span class="ko">mauvais</span>', off: '<span class="ko">hors ligne</span>', veille: 'en veille', inconnu: 'inconnu'};
   const liens = crData.liens.filter(l => l.de === n.cle || l.a === n.cle).map(l => { const o = crData.noeuds.find(x => x.cle === (l.de === n.cle ? l.a : l.de));
     return '<li><span>'+(l.reseau === 'wifi' ? '📶' : '🐝')+'</span><span>'+(l.type === 'maillage' ? 'voisin ' : l.de === n.cle ? 'vers ' : 'relaie ')+'<b>'+esc(o ? o.nom : '?')+'</b>'+(l.texte ? ' · '+esc(l.texte) : '')+' · '+(ETAT[l.etat] || l.etat)+'</span></li>'; });
   const PL = {manuel: 'placé à la main', piece: 'dans sa pièce (zone de HA)', nom: 'pièce déduite de son nom (pas de zone de HA)', a_placer: 'à placer (pas de zone de HA sur le plan)'};
-  $('#carteInfo').innerHTML = '<h2>'+esc(n.nom)+'</h2><div class="kv"><span class="mut">Type</span><span>'+esc(TYPE[n.type] || n.type)+(n.modele ? ' · '+esc(n.modele) : '')+'</span>'
+  box.innerHTML = '<button class="x" id="crFerme" title="Fermer">✕</button><h2>'+esc(n.nom)+'</h2><div class="kv"><span class="mut">Type</span><span>'+esc(TYPE[n.type] || n.type)+(n.modele ? ' · '+esc(n.modele) : '')+'</span>'
     + '<span class="mut">État</span><span>'+(ETAT[n.etat] || esc(n.etat))+'</span><span class="mut">Place</span><span>'+esc(PL[n.place] || n.place)+'</span></div>'
     + '<ul class="rec" style="margin-top:6px">'+(n.info || []).map(x => '<li><span>•</span><span>'+esc(x)+'</span></li>').join('')+liens.join('')+'</ul>'
     + (n.place === 'manuel' ? '<div class="row" style="margin-top:8px"><button class="sec small" id="crRetour">↩️ Remettre dans sa pièce</button></div>' : '');
+  $('#crFerme').onclick = () => { crSel = null; crInfo(); crRendu(); };
   if($('#crRetour')) $('#crRetour').onclick = async () => { await api('api/carte/positions', {cle: n.cle, retirer: true}); crLoad(); };
 }
 async function crLoad(){
@@ -812,14 +856,19 @@ async function crLoad(){
   if(!r.ok){ $('#carteSvg').innerHTML = '<div class="ko">❌ '+esc(r.error)+'</div>'; return; }
   crData = r;
   const rs = r.resume || {};
-  $('#carteHead').innerHTML = '<span class="pill">Plan : '+esc(r.plan.source && r.plan.source.startsWith('scripts') ? 'dépôt (plan/maison.json)' : r.plan.source || '?')+'</span><span class="pill">📶 '+rs.wifi+' · 🐝 '+rs.zigbee+'</span>'
-    + (rs.a_placer ? '<span class="pill warn">'+rs.a_placer+' à placer</span>' : '');
+  $('#carteHead').innerHTML = '<span class="pill">📶 '+(rs.wifi ?? 0)+' · 🐝 '+(rs.zigbee ?? 0)+'</span>'
+    + (rs.a_placer ? '<span class="pill warn">'+rs.a_placer+' à placer</span>' : '')
+    + (r.plan.source && r.plan.source.startsWith('scripts') ? '' : '<span class="pill">Plan : '+esc(r.plan.source || '?')+'</span>');
   if(!crGlisse) { crRendu(); crInfo(); }
-  if(tab === 'carte') crTimer = setTimeout(() => { if(!crGlisse && !document.hidden) crLoad(); else crTimer = setTimeout(crLoad, 10000); }, 60000);
+  if(tab === 'carte') crTimer = setTimeout(() => { if(!crGlisse && !crAppui && !document.hidden) crLoad(); else crTimer = setTimeout(crLoad, 10000); }, 60000);
 }
+['#cWifi', '#cZb'].forEach(id => $(id).checked = true);           // jamais un état restauré par le navigateur
 ['#cWifi', '#cZb', '#cMesh', '#cNoms'].forEach(id => $(id).onchange = () => crRendu());
-$('#bZoom').onclick = () => { $('#carteWrap').classList.toggle('zoom'); $('#bZoom').textContent = $('#carteWrap').classList.contains('zoom') ? '🔍 Réduire' : '🔍 Agrandir'; };
-if(window.innerWidth < 700){ $('#carteWrap').classList.add('zoom'); $('#bZoom').textContent = '🔍 Réduire'; }
+$('#cDep').onchange = () => { $('#carteWrap').classList.toggle('dep', $('#cDep').checked); crRendu(); };
+$('#bZoom').onclick = () => { $('#carteWrap').classList.toggle('zoom'); $('#bZoom').textContent = $('#carteWrap').classList.contains('zoom') ? '🔍 Réduire' : '🔍 Agrandir'; crRendu(); };
+$('#bTourne').onclick = () => { crTourne = !crTourne; stock.set('carteTourne', crTourne ? '1' : '0'); crRendu(); };
+let crLarg = window.innerWidth;
+window.addEventListener('resize', () => { if(tab === 'carte' && Math.abs(window.innerWidth - crLarg) > 40){ crLarg = window.innerWidth; crRendu(); } });
 loaders.carte = () => crLoad();
 
 // démarrage

@@ -259,7 +259,8 @@ def placer(plan, noeuds, positions):
             grille = [(x0 + m + (w - 2 * m) * (i + 0.5) / cols, y0 + haut + m * 0.6 + (hu - 1.6 * m) * (j + 0.5) / rows)
                       for j in range(rows) for i in range(cols)]
             cases = [c for c in grille if _dedans(pc["poly"], *c)
-                     and not (lab and abs(c[0] - lab[0]) < 110 and abs(c[1] - lab[1]) < 38)]
+                     and not (lab and ((abs(c[0] - lab[0]) < 110 and abs(c[1] - lab[1]) < 38)          # nom à plat
+                                       or (abs(c[0] - lab[0]) < 38 and abs(c[1] - lab[1]) < 110)))]      # plan tourné
             if len(cases) >= len(lst):
                 break
         cases = cases or grille
@@ -289,9 +290,32 @@ class Carte:
         placer(plan, noeuds, pos)
         cles = {n["cle"] for n in noeuds}
         liens = [l for l in liens if l["de"] in cles and l["a"] in cles]
-        return {"plan": plan, "noeuds": noeuds, "liens": liens,
+        vide = None
+        if not noeuds:
+            vide = "; ".join(x for x in (
+                "diagnostic Wi-Fi désactivé" if r is None else
+                ("premier balayage du réseau en cours" if not (r.get("appareils") or r.get("points_acces")) else ""),
+                "diagnostic Zigbee désactivé" if z is None else
+                ("" if z.get("appareils") else f"Zigbee : pas encore d'appareil ({z.get('erreur') or 'connexion en cours'})")) if x) or None
+        return {"plan": plan, "noeuds": noeuds, "liens": liens, "vide": vide,
                 "resume": {"wifi": len([n for n in noeuds if n["reseau"] == "wifi"]), "zigbee": len([n for n in noeuds if n["reseau"] == "zigbee"]),
                            "a_placer": len([n for n in noeuds if n["place"] == "a_placer"]), "manuels": len([n for n in noeuds if n["place"] == "manuel"])}}
+
+    def exporter(self, ex, r, z, log):
+        """exports/reseau/carte.json : qui passe par quel point d'accès / relais, dans quelle pièce (noms seulement, sans adresse)."""
+        c = self.construire(r, z)
+        nom = {n["cle"]: n["nom"] for n in c["noeuds"]}
+        out = {"resume": c["resume"], "vide": c["vide"], "plan": c["plan"].get("source"),
+               "appareils": [{"nom": n["nom"], "reseau": n["reseau"], "type": n["type"], "etat": n["etat"], "piece": n.get("piece"),
+                              "place": n["place"]} for n in c["noeuds"]],
+               "liaisons": [{"de": nom[l["de"]], "vers": nom[l["a"]], "reseau": l["reseau"], "type": l["type"], "etat": l["etat"],
+                             "texte": l.get("texte") or ""} for l in c["liens"]]}
+        d = pathlib.Path(ex) / "reseau"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "carte.json").write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        rs = c["resume"]
+        log(f"🗺️ Carte exportée : {rs['wifi']} appareil(s) Wi-Fi, {rs['zigbee']} Zigbee, {rs['a_placer']} à placer.")
+        return out
 
     def enregistrer(self, corps):
         """{cle, etage, x, y} : appareil déplacé ; {cle, retirer: true} : retour à sa pièce ; {tout_effacer: true}."""

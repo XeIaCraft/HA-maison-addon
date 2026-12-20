@@ -791,6 +791,15 @@ def export_reseau(o, ex, log):
             an_c = res
         else:
             an_f = res
+    if "reseau_diagnostic" in actifs or "zigbee_diagnostic" in actifs:
+        try:
+            import carte
+            carte.CARTE.exporter(ex, reseau.DIAG.analyse() if "reseau_diagnostic" in actifs else None,
+                                 zigbee.ZB.analyse() if "zigbee_diagnostic" in actifs else None, log)
+        except Exception as e:  # noqa: BLE001
+            log(f"⚠️ carte non exportée : {e}")
+    else:
+        (d / "carte.json").unlink(missing_ok=True)
     if an_r or an_z or an_f or an_c:
         d.mkdir(parents=True, exist_ok=True)
         (d / "rapport.md").write_text(rapport.complet(an_r, an_z, an_f, an_c), encoding="utf-8")

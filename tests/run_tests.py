@@ -1211,6 +1211,17 @@ ok(_cr.enregistrer({"cle": "w:ip:5", "etage": "rez", "x": "12.4", "y": 30})["mes
    and _cr.enregistrer({"cle": "w:ip:5", "retirer": True}) and "w:ip:5" not in _cr.positions,
    "carte : positions glissées enregistrées, invalides refusées, retour à la pièce")
 
+_vd = carte.Carte().construire({"appareils": [], "points_acces": []}, {"appareils": [], "erreur": "broker injoignable"})
+ok(not _vd["noeuds"] and "balayage" in _vd["vide"] and "broker injoignable" in _vd["vide"], "carte : carte vide expliquée (balayage en cours, Zigbee non connecté)")
+_exc = _pl.Path(_tf.mkdtemp()); _lgc = []
+carte.Carte().exporter(_exc, _rr, _zz, _lgc.append)
+_cj = (_exc / "reseau" / "carte.json").read_text()
+ok("iPhone" not in _cj and "ip:" not in _cj and "Détecteur cuisine" in _cj and json.loads(_cj)["liaisons"] and "🗺️" in _lgc[0],
+   "carte : export carte.json (qui passe par qui, noms seulement, sans téléphone ni adresse)")
+html_c = (ROOT / "ha_maison_sync" / "app" / "index.html").read_text(encoding="utf-8")
+ok("touch-action:pan-x pan-y" in html_c and "#carteWrap.dep svg{touch-action:none}" in html_c and "rotate(90)" in html_c,
+   "carte : défilement au doigt (bloqué seulement en mode Déplacer), plan pivoté sur téléphone")
+
 # API de la charge et de la carte
 server.charge.CH.etat = _et
 (sync.REPO / "plan").mkdir(parents=True, exist_ok=True); (sync.REPO / "plan" / "maison.json").write_text(json.dumps(_plan))
