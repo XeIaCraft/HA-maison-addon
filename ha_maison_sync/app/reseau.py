@@ -26,6 +26,7 @@ import secrets
 import shutil
 import socket
 import statistics
+import struct
 import subprocess
 import threading
 import time
@@ -73,6 +74,8 @@ FABRICANTS_RESEAU = re.compile(r"tp-?link|netgear|devolo|avm|linksys|d-link|asus
 TELE_DOMAINES = {"samsungtv", "webostv", "braviatv", "philips_js", "androidtv", "androidtv_remote", "vizio", "panasonic_viera",
                  "hisense_aehdmi", "sharp_aquos"}
 PRIVES = {"mobile_app", "person", "device_tracker"}
+# équipements fixes de la maison que HA ne connaît pas comme appareils (pas personnels : détaillés dans l'export)
+FIXES_MOT = re.compile(r"ebus", re.I)
 SUFFIXES_SSID = ("_EXT", "-EXT", "_RPT", "-RPT", "_2GEXT", "_5GEXT", "-Repeater", "_Repeater", "_plus", "-plus")
 NOMS_ROLE = {"box": "box", "repeteur": "répéteur", "appareil": "appareil", "ignorer": "ignoré"}
 
@@ -193,7 +196,7 @@ def prive(a):
     """Appareil personnel (téléphone, tablette, inconnu) : jamais détaillé dans l'export (sa présence est privée)."""
     if set(a.get("domaines") or []) & PRIVES:
         return True
-    return a.get("role") not in ("box", "repeteur") and not a.get("ha")
+    return a.get("role") not in ("box", "repeteur") and not a.get("ha") and not a.get("fixe")
 
 
 # ───────────────────────── fabricants (liste IEEE) ─────────────────────────
@@ -640,6 +643,114 @@ def etats_lecteurs(ids):
     return out
 
 
+# ───────────────────────── Chromecast / Google Home : adresse par mDNS ─────────────────────────
+# HA ne garde pas leur adresse (découverts par zeroconf) : on la demande au réseau (_googlecast._tcp), et on les relie à
+# l'appareil de HA par leur identifiant (TXT « id » = uuid de l'intégration cast).
+MDNS = ("224.0.0.251", 5353)
+
+
+def _nom_dns(buf, i, prof=0):
+    """Nom DNS à la position i (compression comprise) → (nom, position après le nom)."""
+    parts, apres = [], None
+    while True:
+        if prof > 20 or i >= len(buf):
+            raise ValueError("nom DNS invalide")
+        n = buf[i]
+        if n == 0:
+            i += 1
+            break
+        if n & 0xC0 == 0xC0:
+            if i + 1 >= len(buf):
+                raise ValueError("nom DNS invalide")
+            suite, _ = _nom_dns(buf, ((n & 0x3F) << 8) | buf[i + 1], prof + 1)
+            parts.append(suite)
+            apres = i + 2 if apres is None else apres
+            break
+        parts.append(buf[i + 1:i + 1 + n].decode("utf-8", "replace"))
+        i += 1 + n
+    return ".".join(x for x in parts if x), (apres if apres is not None else i)
+
+
+def requete_mdns(service="_googlecast._tcp.local"):
+    q = struct.pack(">6H", 0, 0, 1, 0, 0, 0)
+    for part in service.split("."):
+        q += bytes([len(part)]) + part.encode()
+    return q + b"\x00" + struct.pack(">HH", 12, 0x8001)          # PTR, classe IN + « réponse en unicast »
+
+
+def lire_mdns(buf):
+    """Réponse mDNS → {"a": {nom: ip}, "srv": {instance: cible}, "txt": {instance: {clé: valeur}}}."""
+    _id, _fl, qd, an, ns, ar = struct.unpack(">6H", buf[:12])
+    i, out = 12, {"a": {}, "srv": {}, "txt": {}}
+    for _ in range(qd):
+        _, i = _nom_dns(buf, i)
+        i += 4
+    for _ in range(an + ns + ar):
+        nom, i = _nom_dns(buf, i)
+        typ, _cl, _ttl, lg = struct.unpack(">HHIH", buf[i:i + 10])
+        i += 10
+        rd = buf[i:i + lg]
+        if typ == 1 and lg == 4:
+            out["a"][nom.lower()] = socket.inet_ntoa(rd)
+        elif typ == 33 and lg > 6:
+            out["srv"][nom.lower()] = _nom_dns(buf, i + 6)[0].lower()
+        elif typ == 16:
+            t, j = {}, 0
+            while j < lg:
+                n = rd[j]
+                k, _, v = rd[j + 1:j + 1 + n].decode("utf-8", "replace").partition("=")
+                t[k.lower()] = v
+                j += 1 + n
+            out["txt"][nom.lower()] = t
+        i += lg
+    return out
+
+
+def casts_mdns(delai=2.5, iface_ip=None):
+    """{uuid (32 hexa): ip} des Chromecast / Google Home qui répondent. Rien n'est gardé d'autre (ni nom, ni modèle)."""
+    out = {}
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+        if iface_ip:
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(iface_ip))
+        s.settimeout(0.3)
+        s.bind(("", 0))
+        q = requete_mdns()
+        fin, renvoi = time.time() + delai, time.time() + delai / 2
+        s.sendto(q, MDNS)
+        while time.time() < fin:
+            if renvoi and time.time() >= renvoi:
+                s.sendto(q, MDNS)                     # une seconde fois : le multicast se perd parfois en Wi-Fi
+                renvoi = None
+            try:
+                buf, (ip, _) = s.recvfrom(9000)
+            except socket.timeout:
+                continue
+            try:
+                r = lire_mdns(buf)
+            except (ValueError, struct.error, IndexError):
+                continue
+            for inst, t in r["txt"].items():
+                uid = re.sub(r"[^0-9a-f]", "", (t.get("id") or "").lower())
+                if len(uid) == 32:
+                    a = r["a"].get(r["srv"].get(inst, ""))
+                    out[uid] = a if a and IPV4_RE.match(a) else ip
+    finally:
+        s.close()
+    return out
+
+
+def uuid_cast(d):
+    """uuid (32 hexa) d'un appareil cast du registre de HA, sinon None."""
+    for ident in d.get("identifiers") or []:
+        if isinstance(ident, (list, tuple)) and len(ident) == 2 and ident[0] == "cast":
+            uid = re.sub(r"[^0-9a-f]", "", str(ident[1]).lower())
+            if len(uid) == 32:
+                return uid
+    return None
+
+
 # ───────────────────────── ce que HA sait des appareils ─────────────────────────
 def config_ha():
     env = os.environ.get("HA_MAISON_CONFIG")
@@ -685,9 +796,9 @@ def entrees_appareil(d):
     return e
 
 
-def appareils_ha(cfg, etats, hotes=None):
+def appareils_ha(cfg, etats, hotes=None, casts=None):
     """Appareils connus de HA : nom, fabricant, modèle, vraies MAC, IP, point d'accès (BSSID) et signal s'ils les donnent.
-    `hotes` = {entry_id: (ip, domaine)} (noms d'hôtes déjà résolus)."""
+    `hotes` = {entry_id: (ip, domaine)} (noms d'hôtes déjà résolus) ; `casts` = {uuid: ip} (Chromecast / Google Home, mDNS)."""
     if cfg is None:
         return []
     st = cfg / ".storage"
@@ -702,6 +813,10 @@ def appareils_ha(cfg, etats, hotes=None):
                                "modele": d.get("model"), "macs": sorted({m for t, v in (d.get("connections") or [])
                                                                           if t == "mac" for m in [norm_mac(v)] if m}),
                                "ips": set(), "domaines": set(), "entrees": entrees_appareil(d), "bssid": None, "rssi": None, "lecteurs": []}
+        uid = uuid_cast(d)
+        if uid and (casts or {}).get(uid) and IPV4_RE.match(casts[uid]):
+            par_id[d.get("id")]["ips"].add(casts[uid])
+            par_id[d.get("id")]["domaines"].add("cast")
     for d in par_id.values():
         for eid in d["entrees"]:
             if eid in hotes:
@@ -861,6 +976,9 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
             a["role_auto"], a["raison_role"] = "repeteur", f"sa MAC est aussi celle de {len(par_mac[mac]) - 1} autre(s) appareil(s) : il les relaie"
         elif not d and mac not in partagees and REPETEUR_MOT.search(identite(ip, mac)):
             a["role_auto"], a["raison_role"] = "repeteur", "son nom ou son modèle est celui d'un répéteur / point d'accès"
+        elif not d and FIXES_MOT.search(identite(ip, mac)):
+            a["fixe"] = True                          # adaptateur eBUS : équipement de la maison, pas un appareil personnel
+            a["raison_role"] = "équipement fixe reconnu à son nom (adaptateur eBUS)"
         c = choix_de(cle, mac)
         a["role"] = c.get("role") or a["role_auto"]
         a["role_vous"] = bool(c.get("role"))
@@ -994,6 +1112,8 @@ def defaut_surveille(a):
     dom = set(a.get("domaines") or [])
     if dom & PRIVES:
         return False
+    if a.get("fixe"):
+        return True
     return bool(a.get("ha")) and bool(dom & {"esphome", "mqtt", "tplink", "wiz", "cast", "samsungtv", "tapo_control", "shelly",
                                               "tuya", "ipp", "dlna_dmr", "sonos", "hue", "onvif", "reolink", "yeelight", "broadlink"})
 
@@ -1733,7 +1853,14 @@ class Diagnostic:
         brut, err_s = (None, "désactivé") if self.etat.get("survey_impossible", 0) > time.time() else survey(iface)
         cfg = config_ha()
         etats = etats_ha()
+        casts = {}
+        if cfg:
+            try:
+                casts = casts_mdns(iface_ip=net.get("ip"))
+            except OSError as e:
+                self.noter(f"mDNS (Chromecast / Google Home) impossible : {e}")
         with self.verrou:
+            self.etat["casts"] = dict(self.etat.get("casts") or {}, **casts)
             if brut:
                 occ = occupation(self.etat.get("survey_brut"), brut)
                 self.etat["survey_brut"] = brut
@@ -1759,7 +1886,7 @@ class Diagnostic:
             if etats and cfg:
                 ips = self.etat.get("ha_ips") or {}
                 hotes = {k: (ips.get(h, h), dom) for k, (h, dom) in hotes_entrees(cfg).items()}
-                self.etat["ha"] = appareils_ha(cfg, etats, hotes) or self.etat.get("ha")
+                self.etat["ha"] = appareils_ha(cfg, etats, hotes, self.etat.get("casts")) or self.etat.get("ha")
             if self.etat.get("arp"):
                 self._deduire()
 
@@ -2006,7 +2133,7 @@ def masquer(an, sel):
             autres[k] = autres.get(k, 0) + 1
             continue
         b = {k: a.get(k) for k in ("ip", "nom", "source_nom", "fabricant", "modele", "ha", "domaines", "rssi", "role", "role_auto",
-                                    "role_vous", "raison_role", "via_nom", "raison_via", "surveille", "stat", "virtuel", "vu_le", "mesure")}
+                                    "role_vous", "raison_role", "via_nom", "raison_via", "surveille", "stat", "virtuel", "vu_le", "mesure", "fixe")}
         b.update(cle=cle(a["cle"]), mac=mac(a.get("mac")), mac_reelle=mac(a.get("mac_reelle")), bssid=mac(a.get("bssid")), via=cle(a.get("via")))
         details.append(b)
     exportees = {a["cle"] for a in an["appareils"] if not prive(a)}

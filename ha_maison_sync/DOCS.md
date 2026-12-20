@@ -46,6 +46,8 @@ Onglet « Wi-Fi » : l'application surveille la box, les répéteurs, les appare
    - **pertes par point d'accès** : pour les appareils qui donnent leur point d'accès à HA (ESPHome…), où ils décrochent selon le répéteur utilisé.
 4. **Débit** : mesuré par câble sur le Pi. Bon débit pendant que la télé rame = problème de Wi-Fi (ou de la télé), pas d'internet.
 
+Chromecast et Google Home : HA ne garde pas leur adresse ; l'application la demande au réseau (mDNS `_googlecast._tcp`, toutes les 15 min) et les relie à l'appareil de HA par leur identifiant. Un équipement fixe que HA ne connaît pas comme appareil (adaptateur eBUS, reconnu à son nom) est suivi et détaillé comme un appareil de HA.
+
 Rien ne sort de la maison sauf : la liste des fabricants (IEEE, une fois par mois), le fichier de test de débit (Cloudflare, sinon OVH ou Hetzner) et, à « Envoyer », `exports/reseau/` (MAC tronquées + empreinte, aucun nom de réseau, téléphones et appareils inconnus seulement comptés).
 
 L'application tourne en **réseau hôte** depuis la 0.10.0 (nécessaire pour voir les adresses MAC des appareils) ; son interface n'accepte toujours que le Supervisor (Ingress).

@@ -1059,6 +1059,57 @@ for _k, _v in zip(("HA_MAISON_WS_URL", "HA_MAISON_WS_TOKEN"), _ws_avant):
     else:
         os.environ[_k] = _v
 
+# ───────── 0.12.3 : Chromecast / Google Home par mDNS, adaptateur eBUS reconnu ─────────
+import struct as _struct  # noqa: E402
+
+
+def _nomdns(n):
+    return b"".join(bytes([len(x)]) + x.encode() for x in n.split(".")) + b"\x00"
+
+
+def _rr(nom_octets, typ, rd):
+    return nom_octets + _struct.pack(">HHIH", typ, 0x8001, 120, len(rd)) + rd
+
+
+_q = reseau.requete_mdns()
+ok(_q[12:] == _nomdns("_googlecast._tcp.local") + _struct.pack(">HH", 12, 0x8001) and _struct.unpack(">6H", _q[:12])[2] == 1,
+   "mDNS : requête PTR _googlecast._tcp avec réponse en unicast")
+_inst = "Chromecast-abc._googlecast._tcp.local"
+_hdr = _struct.pack(">6H", 0, 0x8400, 0, 1, 0, 3)
+_ptr_rd = _nomdns(_inst)
+_corps = _rr(_nomdns("_googlecast._tcp.local"), 12, _ptr_rd)
+_off_inst = 12 + len(_nomdns("_googlecast._tcp.local")) + 10           # position du nom d'instance dans le PTR (pour la compression)
+_txt = b"".join(bytes([len(x)]) + x for x in (b"id=0123456789abcdef0123456789ABCDEF", b"fn=Salon", b"md=Chromecast"))
+_corps += _rr(bytes([0xC0 | (_off_inst >> 8), _off_inst & 0xFF]), 16, _txt)
+_corps += _rr(bytes([0xC0 | (_off_inst >> 8), _off_inst & 0xFF]), 33, _struct.pack(">HHH", 0, 0, 8009) + _nomdns("abc.local"))
+_corps += _rr(_nomdns("abc.local"), 1, bytes([192, 168, 1, 77]))
+_m = reseau.lire_mdns(_hdr + _corps)
+ok(_m["txt"][_inst.lower()]["id"] == "0123456789abcdef0123456789ABCDEF" and _m["srv"][_inst.lower()] == "abc.local"
+   and _m["a"]["abc.local"] == "192.168.1.77", "mDNS : réponse lue (noms compressés, TXT, SRV, adresse)")
+try:
+    reseau.lire_mdns(_hdr + b"\xc0\x0c")      # pointeur qui boucle sur lui-même : refusé, pas de récursion infinie
+    ok(False, "mDNS : pointeur en boucle accepté")
+except (ValueError, _struct.error, IndexError):
+    ok(True, "mDNS : réponse malformée refusée proprement")
+_cfgc = _pl.Path(_tf.mkdtemp()); (_cfgc / ".storage").mkdir()
+(_cfgc / ".storage" / "core.device_registry").write_text(json.dumps({"data": {"devices": [
+    {"id": "c1", "name": "Chromecast Salon", "manufacturer": "Google Inc.", "model": "Chromecast", "connections": [],
+     "identifiers": [["cast", "01234567-89ab-cdef-0123-456789abcdef"]], "config_entry_id": "k1"},
+    {"id": "c2", "name": "Salon", "name_by_user": "Google Home Mini", "connections": [], "identifiers": [["cast", "ffffffff-0000-0000-0000-000000000000"]],
+     "config_entry_id": "k1"}]}}))
+(_cfgc / ".storage" / "core.config_entries").write_text(json.dumps({"data": {"entries": [{"entry_id": "k1", "domain": "cast", "data": {}}]}}))
+(_cfgc / ".storage" / "core.entity_registry").write_text(json.dumps({"data": {"entities": [
+    {"entity_id": "media_player.chromecast_salon", "device_id": "c1", "platform": "cast"}]}}))
+_hc = {d["nom"]: d for d in reseau.appareils_ha(_cfgc, [], reseau.hotes_entrees(_cfgc), {"0123456789abcdef0123456789abcdef": "192.168.1.77"})}
+ok(set(_hc) == {"Chromecast Salon"} and _hc["Chromecast Salon"]["ips"] == ["192.168.1.77"] and "cast" in _hc["Chromecast Salon"]["domaines"],
+   "Chromecast : adresse trouvée par mDNS et reliée à l'appareil de HA par son uuid (celui qui ne répond pas reste sans adresse)")
+_dE = reseau.deduire({"192.168.1.1": "aa:bb:cc:00:00:01", "192.168.1.50": "08:3a:f2:12:34:56", "192.168.1.51": "f0:99:b6:00:00:09"},
+                     "192.168.1.1", [], {}, {}, {"192.168.1.51": "iPhone.home"}, {"192.168.1.50": "esp-eBus Adapter"}, [], _fab)
+_ae = {a["ip"]: a for a in _dE["appareils"]}
+ok(_ae["192.168.1.50"].get("fixe") and not reseau.prive(_ae["192.168.1.50"]) and _ae["192.168.1.50"]["surveille"]
+   and reseau.prive(_ae["192.168.1.51"]) and not _ae["192.168.1.51"]["surveille"],
+   "adaptateur eBUS : équipement fixe (suivi, détaillé dans l'export) ; un appareil inconnu reste privé")
+
 # ───────── 0.12 : répéteur qui change d'adresse IP (redémarrage) ≠ coupure de 54 min ─────────
 _M = "c4:e9:84:00:00:01"
 _av = [{"cle": "ip:192.168.128.157", "role": "repeteur", "ip": "192.168.128.157", "mac": _M, "nom": "WA850RE", "via": "box"},

@@ -1,3 +1,7 @@
+## 0.12.3
+- **Chromecast et Google Home** enfin reconnus dans le diagnostic Wi-Fi et sur la carte : HA ne garde pas leur adresse, l'application la demande au réseau (mDNS) et les relie à l'appareil de HA par leur identifiant. Ils sont mesurés (pertes, coupures) et on voit par quel point d'accès ils passent.
+- **Adaptateur eBUS** reconnu à son nom : suivi et détaillé dans l'export comme un appareil de la maison (il n'est pas un appareil de HA, il était compté avec les appareils inconnus).
+
 ## 0.12.2
 - **Plus de faux « à appliquer »** : l'envoi n'est plus bloqué quand GitHub a avancé seulement pour des notes, des scripts ou de la documentation (AGENTS.md, scripts/, docs/…) ; il ne l'est que si un fichier réellement appliqué à HA (thèmes, dashboards, packages, firmwares de `apply_extra.json`) a changé sur GitHub et diffère encore de HA, et le message nomme ces fichiers. Dans ce cas seulement, la tuile Synchro passe à l'orange ; « Derniers commits en attente » ne liste plus que les commits qui touchent ces fichiers. Les fichiers modifiés dans HA (à envoyer) sont affichés à part.
 - Carte : un appareil glissé à la main garde sa pièce dans `exports/reseau/carte.json` (pièce où il a été posé).
