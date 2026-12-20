@@ -229,7 +229,9 @@ def placer(plan, noeuds, positions):
     for n in noeuds:
         p = positions.get(n["cle"])
         if p and any(e["cle"] == p.get("etage") for e in plan["etages"]):
-            n.update(etage=p["etage"], x=p["x"], y=p["y"], place="manuel")
+            dans = next((pc["id"] for e in plan["etages"] if e["cle"] == p["etage"] for pc in e["pieces"]
+                         if _dedans(pc["poly"], p["x"], p["y"])), None)       # pièce où l'utilisateur l'a posé
+            n.update(etage=p["etage"], x=p["x"], y=p["y"], place="manuel", piece=dans)
             continue
         et, pc = repere(plan, n) if n["type"] in ("box", "repeteur", "coordinateur") else (None, None)
         place = "piece"

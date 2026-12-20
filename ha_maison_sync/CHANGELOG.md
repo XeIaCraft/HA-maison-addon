@@ -1,3 +1,7 @@
+## 0.12.2
+- **Plus de faux « à appliquer »** : l'envoi n'est plus bloqué quand GitHub a avancé seulement pour des notes, des scripts ou de la documentation (AGENTS.md, scripts/, docs/…) ; il ne l'est que si un fichier réellement appliqué à HA (thèmes, dashboards, packages, firmwares de `apply_extra.json`) a changé sur GitHub et diffère encore de HA, et le message nomme ces fichiers. Dans ce cas seulement, la tuile Synchro passe à l'orange ; « Derniers commits en attente » ne liste plus que les commits qui touchent ces fichiers. Les fichiers modifiés dans HA (à envoyer) sont affichés à part.
+- Carte : un appareil glissé à la main garde sa pièce dans `exports/reseau/carte.json` (pièce où il a été posé).
+
 ## 0.12.1
 - **Carte utilisable sur téléphone** : la page défile de nouveau quand le doigt est sur la carte (le défilement n'est bloqué qu'en mode « ✋ Déplacer ») ; sur un téléphone en portrait, le plan est **pivoté d'un quart de tour** (deux fois plus grand ; bouton « ↻ Tourner », choix gardé) ; appareils, noms et traits gardent une taille lisible et touchable quel que soit le zoom ; le détail d'un appareil s'affiche **en bas de l'écran** (✕ pour le fermer) ; un appui sur le fond désélectionne ; légende repliée.
 - Carte vide : la raison est affichée (premier balayage en cours, Zigbee non connecté, cases Wi-Fi et Zigbee décochées) ; les cases Wi-Fi et Zigbee sont toujours cochées à l'ouverture.

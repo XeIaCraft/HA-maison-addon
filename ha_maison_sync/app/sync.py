@@ -330,15 +330,23 @@ def status(refresh=False):
             o = ensure_repo(log)
             sha = fetch_remote(o)
             res["remote"] = sha
+            last = st.get("last_applied")
             if sha:
                 reset_to_remote(o, sha)
                 pl = make_plan(o, sha)
                 res["plan"] = {"add": len(pl["add"]), "modify": len(pl["modify"]), "delete": len(pl["delete"])}
-            last = st.get("last_applied")
-            if sha and sha != last:
-                rng = f"{last}..origin/{o['branch']}" if last else f"origin/{o['branch']}"
-                out = git("log", "--format=%h %s", "-n", "15", rng, check=False)
-                res["pending"] = out.splitlines()
+                attente = en_attente(o, last, sha, pl) if last else pl["add"] + pl["modify"] + pl["delete"]
+                res["attente"] = attente[:50]
+                res["nb_attente"] = len(attente)
+                if attente:
+                    rng = f"{last}..origin/{o['branch']}" if last else f"origin/{o['branch']}"
+                    out = git("log", "--format=%h %s", "-n", "15", rng, "--", *attente[:200], check=False)
+                    res["pending"] = out.splitlines()
+                elif last and sha != last:
+                    # GitHub a avancé sans rien à appliquer (notes, scripts) : HA reste à jour, l'envoi n'est plus bloqué
+                    st["last_applied"] = sha
+                    save_state(st)
+                    res["last_applied"] = sha
     except SyncError as e:
         res["error"] = str(e)
     except (OSError, subprocess.SubprocessError) as e:
@@ -811,10 +819,15 @@ def export(force=False):
     cfg = config_dir()
     st = load_state()
     sha = fetch_remote(o)
-    if sha and st.get("last_applied") and sha != st["last_applied"] and not force:
-        raise SyncError("Des modifications sur GitHub n'ont pas encore été appliquées à HA. Applique-les d'abord "
-                        "(ou force l'envoi : cela écraserait les fichiers du dépôt par ceux de HA).")
     reset_to_remote(o, sha)
+    last = st.get("last_applied")
+    if sha and last and sha != last and not force:
+        attente = en_attente(o, last, sha)
+        if attente:
+            liste = ", ".join(attente[:6]) + (f" (+{len(attente) - 6})" if len(attente) > 6 else "")
+            raise SyncError(f"Des modifications sur GitHub n'ont pas encore été appliquées à HA ({liste}). Applique-les d'abord "
+                            "(ou force l'envoi : cela écraserait les fichiers du dépôt par ceux de HA).")
+        log("ℹ️ Les nouveautés de GitHub ne concernent pas HA (notes, scripts, documentation) : rien à appliquer avant l'envoi.")
 
     # 1) fichiers gérés (jamais de suppression côté dépôt)
     shutil.rmtree(REPO / "exports" / "redacted", ignore_errors=True)
@@ -946,6 +959,21 @@ def make_plan(o, sha):
         except OSError:
             pass
     return {"add": add, "modify": mod, "delete": delete, "same": same, "diffs": diffs}
+
+
+def en_attente(o, last, sha, plan=None):
+    """Fichiers APPLIQUÉS à HA (apply_paths + apply_extra) qui ont changé sur GitHub depuis la dernière application
+    et diffèrent encore de HA. Les commits qui ne touchent que des notes, des scripts ou la documentation (AGENTS.md,
+    scripts/, docs/…) ne comptent pas : il n'y a rien à appliquer pour eux. Le dépôt local doit être à `sha`."""
+    if not sha or not last or sha == last:
+        return []
+    plan = plan or make_plan(o, sha)
+    fichiers = plan["add"] + plan["modify"] + plan["delete"]
+    try:
+        changes = set(git("diff", "--name-only", last, sha).splitlines())
+    except SyncError:
+        return fichiers           # historique introuvable (dépôt réécrit, clone tronqué) : prudence, tout compte
+    return [f for f in fichiers if f in changes]
 
 
 def preview():

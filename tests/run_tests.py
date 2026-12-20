@@ -131,6 +131,36 @@ except sync.SyncError as e:
     ok("masquées" in str(e) and (cfg / "packages/p.yaml").read_text() == before_p, "fichier avec <masqué> refusé à l'application")
 (w / "packages/p.yaml").write_text(before_p); g("commit", "-qam", "ok"); g("push", "-q", "origin", "main")
 
+# envoi bloqué SEULEMENT s'il reste vraiment des fichiers à appliquer (pas pour des notes / scripts / docs)
+# ici : le thème (32px) est sur GitHub mais HA a été remis à 24px par le retour arrière → vraiment en attente
+try:
+    sync.export(); ok(False, "envoi accepté alors qu'un fichier attend d'être appliqué")
+except sync.SyncError as e:
+    ok("themes/maison/maison.yaml" in str(e) and "pas encore été appliquées" in str(e), "envoi refusé : le fichier en attente est nommé")
+stt = sync.status(refresh=True)
+ok(stt["nb_attente"] == 1 and stt["attente"] == ["themes/maison/maison.yaml"] and stt["pending"] and all(" m" in x or x.endswith(" m") for x in stt["pending"]),
+   "statut : seul le commit qui touche le fichier en attente est listé")
+sync.apply()
+(w / "AGENTS.md").write_text("notes\n"); (w / "scripts").mkdir(exist_ok=True); (w / "scripts" / "outil.py").write_text("print(1)\n")
+g("add", "-A"); g("commit", "-qm", "notes seulement"); g("push", "-q", "origin", "main")
+avant = sync.load_state()["last_applied"]
+stt = sync.status(refresh=True)
+ok(stt["nb_attente"] == 0 and not stt["pending"] and sync.load_state()["last_applied"] != avant,
+   "statut : GitHub a avancé sans rien à appliquer → HA reste « à jour », sans clic sur Appliquer")
+(w / "AGENTS.md").write_text("notes 2\n"); g("commit", "-qam", "notes encore"); g("push", "-q", "origin", "main")
+r = sync.export()
+ok(any("ne concernent pas HA" in x for x in r["log"]) and (sync.REPO / "AGENTS.md").read_text() == "notes 2\n",
+   "envoi accepté après des commits de notes seules (et les notes de GitHub conservées)")
+g("pull", "-q", "--rebase", "origin", "main")
+(w / "packages/p.yaml").write_text(before_p + "    initial: A\n"); g("commit", "-qam", "paquet"); g("push", "-q", "origin", "main")
+try:
+    sync.export(); ok(False, "envoi accepté alors qu'un paquet attend")
+except sync.SyncError as e:
+    ok("packages/p.yaml" in str(e), "envoi refusé après une modification d'un paquet")
+(w / "packages/p.yaml").write_text(before_p); g("commit", "-qam", "paquet annulé"); g("push", "-q", "origin", "main")
+r = sync.export()
+ok(any("ne concernent pas HA" in x for x in r["log"]), "paquet revenu identique à HA : plus rien en attente, envoi accepté")
+
 # mode accès total
 (tmp / "options.json").write_text(json.dumps({"repository": f"file://{remote}", "full_access": True}))
 r = sync.export(force=True)
@@ -1195,7 +1225,7 @@ carte.placer(_plan, _nd, {"w:ip:5": {"etage": "rez", "x": 900, "y": 350}, "z:Fen
 _pn = {n["nom"]: n for n in _nd}
 ok(_pn["Box"]["piece"] == "salon" and _pn["TL-WA850RE"]["piece"] == "cuisine" and _pn["Coordinateur Zigbee"]["piece"] == "salon"
    and _pn["Détecteur cuisine"]["piece"] == "cuisine" and 500 < _pn["Détecteur cuisine"]["x"] < 1000
-   and (_pn["Badge"]["place"], _pn["Badge"]["x"]) == ("manuel", 900) and _pn["Fenêtre"]["place"] == "a_placer",
+   and (_pn["Badge"]["place"], _pn["Badge"]["x"], _pn["Badge"]["piece"]) == ("manuel", 900, "cuisine") and _pn["Fenêtre"]["place"] == "a_placer",
    "carte : appareil dans la pièce de sa zone, box / répéteur / coordinateur à leur repère, position glissée gardée, sinon « à placer »")
 _dans = [n for n in _nd if n.get("piece") == "salon"]
 ok(len({(n["x"], n["y"]) for n in _dans}) == len(_dans), "carte : appareils d'une même pièce sans superposition")

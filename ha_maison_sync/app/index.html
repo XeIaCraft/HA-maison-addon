@@ -282,16 +282,21 @@ async function refresh(full){
         + '<span class="mut">Dernier envoi</span><span>'+esc(s.last_export||'—')+'</span><span class="mut">Dernière application</span><span>'+esc(s.last_apply||'—')+'</span>'
         + '<span class="mut">Sauvegardes</span><span>'+s.snapshots+'</span></div>';
   if(s.error) h += '<div class="ko" style="margin-top:8px">⚠️ '+esc(s.error)+'</div>';
-  h += '<div style="margin-top:8px">' + (p ? (n ? '<span class="pill warn">'+n+' fichier(s) à appliquer (+'+p.add+' ~'+p.modify+' −'+p.delete+')</span>' : '<span class="pill ok">HA est à jour avec le dépôt</span>') : '') + '</div>';
+  const na = aAppliquer(s), loc = n - na;
+  h += '<div style="margin-top:8px">' + (p ? (na ? '<span class="pill warn">'+na+' fichier(s) à appliquer</span>' : '<span class="pill ok">HA est à jour avec le dépôt</span>')
+        + (loc > 0 ? ' <span class="pill">'+loc+' fichier(s) modifié(s) dans HA, à envoyer</span>' : '') : '') + '</div>';
+  if(na && s.attente && s.attente.length) h += '<div class="mut" style="margin-top:4px">'+esc(s.attente.slice(0, 8).join(', '))+(na > 8 ? '…' : '')+'</div>';
   if(s.pending && s.pending.length) h += '<details><summary>Derniers commits en attente</summary><pre>'+esc(s.pending.join('\n'))+'</pre></details>';
   $('#stateBody').className=''; $('#stateBody').innerHTML = h;
   $('#setup').hidden = !!(s.last_export || s.last_apply);
   $('#pubkey').textContent = s.pubkey || '';
   tileSync();
 }
+// fichiers modifiés sur GitHub (par Claude) et pas encore appliqués ; les notes / scripts / docs ne comptent pas
+function aAppliquer(s){ const p = s.plan; return s.nb_attente != null ? s.nb_attente : (p ? p.add + p.modify + p.delete : 0); }
 function tileSync(){
   const s = syncData; if(!s) return;
-  const p = s.plan, n = p ? p.add + p.modify + p.delete : 0;
+  const n = aAppliquer(s);
   const lvl = s.error ? 'ko' : n ? 'warn' : 'ok';
   setTile('#tSync', 'Synchro', lvl,
     '<div class="big">'+(s.error ? 'Erreur' : n ? n+' fichier(s)' : 'À jour')+'</div><div class="sub">'+(s.error ? esc(s.error) : n ? 'modifications de Claude à appliquer' : 'HA est identique au dépôt')+'</div>'
