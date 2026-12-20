@@ -25,6 +25,7 @@ import re
 import secrets
 import shutil
 import socket
+import statistics
 import subprocess
 import threading
 import time
@@ -58,6 +59,8 @@ MAX_HOTES = 1024
 BALAYAGE_PAQUET = 128       # adresses balayées à la fois (le noyau garde ~512 entrées ARP avant d'en effacer de valides)
 BALAYAGE_ATTENTE_S = 9      # relecture de la table : entrées d'appareils partis passées en échec (5 s de délai + 3 essais)
 GROUPE_S = 45               # coupures commencées à moins de 45 s d'écart = même événement
+REDECOUVERTE_APRES_S = 120  # box / répéteur muet depuis 2 min : balayage anticipé (a-t-il changé d'adresse IP ?)…
+REDECOUVERTE_S = 600        # … au plus toutes les 10 min
 FAIBLE_DBM = -80
 LAN = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # réseau local : jamais par un proxy
 
@@ -966,6 +969,24 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
             "bssid_surs": sorted(p["bssid"] for p in points if ap_exact(p["bssid"]))}
 
 
+def deplacements(avant, apres, arp_avant=None):
+    """Box / répéteurs qui ont changé d'adresse IP (redémarrage, nouveau bail DHCP) → {ancienne clé: nouvelle clé}.
+    Même MAC, ancienne clé « ip:… » disparue, une seule NOUVELLE adresse avec cette MAC (20/12 : le répéteur de la cuisine
+    est passé de .157 à .129.40 puis revenu : l'ancienne adresse ne répondait plus → 2 fausses coupures de 54 min)."""
+    nouv = {a["cle"]: a for a in apres}
+    deja_ips = set(arp_avant or ()) | {a.get("ip") for a in avant if a.get("ip")}
+    out = {}
+    for a in avant:
+        k = a.get("cle") or ""
+        if a.get("role") not in ("box", "repeteur") or a.get("virtuel") or not k.startswith("ip:") or k in nouv or not a.get("mac"):
+            continue
+        cand = [b for b in apres if b.get("mac") == a["mac"] and b.get("ip") and b["ip"] not in deja_ips and str(b.get("cle", "")).startswith("ip:")
+                and not b.get("ha") and not set(b.get("domaines") or []) & PRIVES]
+        if len(cand) == 1:
+            out[k] = cand[0]["cle"]
+    return out
+
+
 def defaut_surveille(a):
     """Suivis par défaut : box, répéteurs, et les appareils fixes connus de HA (pas les téléphones : leur présence est privée)."""
     if a["role_auto"] in ("box", "repeteur"):
@@ -1077,7 +1098,8 @@ def resume_stat(stat, t, duree=86400):
 
 def evenements(mesures, cibles, t, duree=GARDE_S):
     """Regroupe les coupures commencées ensemble et dit d'où elles viennent."""
-    tout = sorted((p[0], p[1], cle) for cle, st in mesures.items() for p in st.get("pannes", []) if (p[1] or t) >= t - duree)
+    tout = sorted((p[0], p[1], cle, len(p) > 2 and p[2] == "ip") for cle, st in mesures.items() for p in st.get("pannes", [])
+                  if (p[1] or t) >= t - duree)
     groupes = []
     for p in tout:
         if groupes and p[0] - groupes[-1][0][0] <= GROUPE_S:
@@ -1113,8 +1135,137 @@ def evenements(mesures, cibles, t, duree=GARDE_S):
             nature, quoi = "seul", f"Appareil seul : {locaux[0]['nom']}"
         fins = [x[1] for x in g]
         fin = None if None in fins else max(fins)
-        out.append({"debut": g[0][0], "fin": fin, "nature": nature, "quoi": quoi, "ap": ap, "cles": cles,
+        ip = sorted({(cibles.get(x[2]) or {}).get("nom") or x[2] for x in g if x[3]})
+        if ip:
+            quoi += " — " + ", ".join(ip) + " a ensuite répondu à une autre adresse IP (redémarré ?) : durée réelle inconnue, au plus celle-ci"
+        out.append({"debut": g[0][0], "fin": fin, "nature": nature, "quoi": quoi, "ap": ap, "cles": cles, "changement_ip": bool(ip),
                     "appareils": [i["nom"] for i in (locaux if nature == "seul" else info)], "duree_s": round((fin or t) - g[0][0])})
+    return out
+
+
+def _local_h(t):
+    return time.localtime(t).tm_hour
+
+
+def encombrement(mesures, cibles, t, duree=GARDE_SEAUX_S):
+    """Saturation du Wi-Fi vue par la latence (seaux de 10 min) :
+    - liaison d'un répéteur vers la box : latence du répéteur lui-même (il ne dort jamais) ;
+    - appareils d'un même point d'accès en retard EN MÊME TEMPS par rapport à leur propre habitude (un ESP qui économise
+      l'énergie répond toujours lentement : seule compte sa latence inhabituelle).
+    → {point d'accès: {...}}"""
+    def moyennes(st):
+        return {b[0]: b[3] / b[2] for b in st.get("seaux", []) if b[0] >= t - duree and b[2]}
+    out = {}
+    for cle, c in cibles.items():
+        st = mesures.get(cle) or {}
+        if c.get("type") != "repeteur" or not st:
+            continue
+        m = moyennes(st)
+        if len(m) < 12:
+            continue
+        med = statistics.median(m.values())
+        lents = {k: v for k, v in m.items() if v >= max(20.0, 3 * med)}
+        par_h = {}
+        for k, v in m.items():
+            par_h.setdefault(_local_h(k), []).append(v)
+        pire = max(par_h.items(), key=lambda kv: sum(kv[1]) / len(kv[1]))
+        out.setdefault(c["nom"], {})["liaison"] = {"latence_mediane_ms": round(med, 1), "seaux": len(m),
+                                                   "part_lente_pct": round(100 * len(lents) / len(m), 1),
+                                                   "pire_heure": pire[0], "pire_heure_ms": round(sum(pire[1]) / len(pire[1]), 1)}
+    par_ap = {}
+    for cle, c in cibles.items():
+        if c.get("type") != "appareil" or c.get("prive") or not c.get("via"):
+            continue
+        m = moyennes(mesures.get(cle) or {})
+        if len(m) < 12:
+            continue
+        med = statistics.median(m.values())
+        ap = (cibles.get(c["via"]) or {}).get("nom") or c["via"]
+        for k, v in m.items():
+            x = par_ap.setdefault(ap, {}).setdefault(k, [0, 0])
+            x[0] += 1
+            x[1] += v >= max(3 * med, med + 50)
+    for ap, seaux in par_ap.items():
+        mesurables = {k: v for k, v in seaux.items() if v[0] >= 2}
+        if len(mesurables) < 12:
+            continue
+        charges = sorted(k for k, v in mesurables.items() if v[1] >= 2 and v[1] >= 0.5 * v[0])
+        heures = {}
+        for k in charges:
+            heures[_local_h(k)] = heures.get(_local_h(k), 0) + 1
+        out.setdefault(ap, {})["appareils"] = {"seaux": len(mesurables), "part_chargee_pct": round(100 * len(charges) / len(mesurables), 1),
+                                               "heures": sorted(heures.items(), key=lambda kv: -kv[1])[:3], "derniers": charges[-5:]}
+    return out
+
+
+SURVEY_RE = re.compile(r"frequency:\s*(\d+)\s*MHz(.*?)(?=frequency:|\Z)", re.S)
+
+
+def lire_survey(texte):
+    """Sortie de « iw dev wlan0 survey dump » → {fréquence: {bruit, actif_ms, occupe_ms, en_cours}}."""
+    out = {}
+    for m in SURVEY_RE.finditer(texte or ""):
+        bloc = m.group(2)
+
+        def val(motif):
+            x = re.search(motif + r":\s*(-?\d+)", bloc)
+            return int(x.group(1)) if x else None
+        out[int(m.group(1))] = {"bruit": val("noise"), "actif_ms": val("channel active time"), "occupe_ms": val("channel busy time"),
+                                "en_cours": "[in use]" in bloc}
+    return out
+
+
+def occupation(avant, apres):
+    """Deux relevés successifs (compteurs cumulés) → {fréquence: % du temps où le canal était occupé, bruit}."""
+    out = {}
+    for f, b in apres.items():
+        a = (avant or {}).get(f) or {}
+        if b.get("actif_ms") is None or b.get("occupe_ms") is None:
+            continue
+        da, do = b["actif_ms"] - (a.get("actif_ms") or 0), b["occupe_ms"] - (a.get("occupe_ms") or 0)
+        if da <= 0 or do < 0:                 # compteurs remis à zéro : relevé seul
+            da, do = b["actif_ms"], b["occupe_ms"]
+        if da > 0:
+            c, bande = canal(f)
+            out[str(f)] = {"canal": c, "bande": bande, "occupe_pct": round(100 * do / da, 1), "bruit": b.get("bruit"), "mesure_ms": da}
+    return out
+
+
+def survey(iface, executer=None):
+    """Occupation des canaux mesurée par la puce Wi-Fi du Pi (si elle le permet) : (relevé, erreur)."""
+    if not iface:
+        return None, "pas de puce Wi-Fi"
+    if executer is None and not shutil.which("iw"):
+        return None, "outil iw absent"
+    try:
+        p = (executer or subprocess.run)(["iw", "dev", iface, "survey", "dump"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, str(e)[:120]
+    r = lire_survey(p.stdout)
+    if not r or all(x.get("actif_ms") is None for x in r.values()):
+        return None, ((p.stderr or "").strip()[:120] or "la puce Wi-Fi du Pi ne donne pas l'occupation des canaux")
+    return r, None
+
+
+def resume_occupation(releves, t, duree=86400):
+    """Relevés d'occupation → par canal : moyenne, maximum, pire heure, bruit (24 h)."""
+    par = {}
+    for ts, occ in releves:
+        if ts < t - duree:
+            continue
+        for f, o in occ.items():
+            x = par.setdefault(f, {"canal": o["canal"], "bande": o["bande"], "vals": [], "bruit": [], "heures": {}})
+            x["vals"].append(o["occupe_pct"])
+            if o.get("bruit") is not None:
+                x["bruit"].append(o["bruit"])
+            x["heures"].setdefault(_local_h(ts), []).append(o["occupe_pct"])
+    out = []
+    for f, x in sorted(par.items(), key=lambda kv: int(kv[0])):
+        ph = max(x["heures"].items(), key=lambda kv: sum(kv[1]) / len(kv[1]))
+        out.append({"frequence": int(f), "canal": x["canal"], "bande": x["bande"], "releves": len(x["vals"]),
+                    "occupe_moy_pct": round(sum(x["vals"]) / len(x["vals"]), 1), "occupe_max_pct": max(x["vals"]),
+                    "pire_heure": ph[0], "pire_heure_pct": round(sum(ph[1]) / len(ph[1]), 1),
+                    "bruit_dbm": round(statistics.median(x["bruit"])) if x["bruit"] else None})
     return out
 
 
@@ -1172,6 +1323,45 @@ def recommandations(an):
         dire("conseil", f"La connexion internet de la box a redémarré {len(r)} fois (dernière : {_heure(r[-1])}).")
     if bilan.get("internet"):
         dire("conseil", f"Internet coupé {bilan['internet']} fois en 7 jours alors que la box répondait : côté opérateur.")
+    sat = an.get("saturation") or {}
+    canaux_box = {b.get("canal") for p in pa for b in p.get("bssids") or [] if not b.get("autre_reseau")}
+    for o in sat.get("occupation") or []:
+        if o["releves"] < 4:
+            continue
+        chez_nous = " (canal de la maison)" if o["canal"] in canaux_box else ""
+        if o["occupe_moy_pct"] >= 60 or o["pire_heure_pct"] >= 75:
+            dire("important", f"Canal Wi-Fi {o['canal']}{chez_nous} saturé : occupé {fr(o['occupe_moy_pct'])} % du temps en moyenne, "
+                 f"{fr(o['pire_heure_pct'])} % vers {o['pire_heure']} h (mesuré par la puce du Pi) : tout ralentit sur ce canal.")
+        elif o["occupe_moy_pct"] >= 35:
+            dire("conseil", f"Canal Wi-Fi {o['canal']}{chez_nous} chargé : occupé {fr(o['occupe_moy_pct'])} % du temps en moyenne "
+                 f"(pire : {fr(o['pire_heure_pct'])} % vers {o['pire_heure']} h).")
+        if o.get("bruit_dbm") is not None and o["bruit_dbm"] > -80 and o["canal"] in canaux_box:
+            dire("conseil", f"Bruit radio élevé sur le canal {o['canal']} ({o['bruit_dbm']} dBm, normal : -90 à -95) : appareil qui brouille "
+                 "près du Pi (micro-ondes, disque USB 3, babyphone…).")
+    occ_maison = [o for o in sat.get("occupation") or [] if o["canal"] in canaux_box and o["releves"] >= 4]
+    if occ_maison and all(o["occupe_moy_pct"] < 35 and o["pire_heure_pct"] < 75 for o in occ_maison):
+        dire("info", "Canaux Wi-Fi de la maison peu occupés (" + ", ".join(f"canal {o['canal']} : {fr(o['occupe_moy_pct'])} % en moyenne"
+                                                                         for o in occ_maison) + ") : pas de saturation de l'air.")
+    for ap, x in (sat.get("latence") or {}).items():
+        li, cl = x.get("liaison") or {}, x.get("appareils") or {}
+        if li and li["part_lente_pct"] >= 10:
+            dire("conseil", f"Liaison « {ap} » ↔ box encombrée {fr(li['part_lente_pct'])} % du temps (latence du répéteur habituellement "
+                 f"{fr(li['latence_mediane_ms'])} ms, la pire vers {li['pire_heure']} h : {fr(li['pire_heure_ms'])} ms) : beaucoup de trafic "
+                 "passe par lui, ou le signal vers la box faiblit.")
+        if cl and cl["part_chargee_pct"] >= 5:
+            h = ", ".join(f"{k} h" for k, _ in cl["heures"])
+            dire("conseil", f"Appareils de « {ap} » ralentis ensemble {fr(cl['part_chargee_pct'])} % du temps (surtout vers {h}) : son Wi-Fi "
+                 "sature à ces heures-là (streaming, sauvegardes, caméras…).")
+    if sat.get("latence") and not any((x.get("liaison") or {}).get("part_lente_pct", 0) >= 10 or (x.get("appareils") or {}).get("part_chargee_pct", 0) >= 5
+                                      for x in sat["latence"].values()):
+        dire("info", "Pas de saturation du Wi-Fi visible dans les temps de réponse : ni les répéteurs ni leurs appareils ne ralentissent ensemble.")
+    chip = {}
+    for c in an.get("changements_ip") or []:
+        chip.setdefault(c[1], []).append(c)
+    for nom, lst in chip.items():
+        dire("conseil", f"« {nom} » a changé d'adresse IP {len(lst)} fois en 7 jours (dernière : {_heure(lst[-1][0])}, {lst[-1][2]} → "
+             f"{lst[-1][3]}) : il a sans doute redémarré (coupure de courant, surchauffe dans un placard, plantage) ; ses appareils "
+             "décrochent alors 1 à 2 min. S'il recommence, vérifie qu'il ne chauffe pas et débranche-le 30 s.")
     for p in reps:
         st = p.get("stat") or {}
         n_cli = len(p.get("clients") or [])
@@ -1305,6 +1495,7 @@ class Diagnostic:
         self.veille = {}                 # {media_player: (état, depuis)} des télés suivies
         self.vivants = {}                # {ip: dernière réponse à nos mesures}
         self._veille_t = 0
+        self._redecouverte = 0
 
     def noter(self, msg):
         self.journal = ([f"{time.strftime('%d/%m %H:%M:%S')} {msg}"] + self.journal)[:40]
@@ -1478,14 +1669,45 @@ class Diagnostic:
                 v["mac"], retenu = arp[k[3:]], True
         if retenu:
             _ecrire(DIR / "choix.json", self.choix, indent=1)
-        res = deduire(e.get("arp") or {}, net.get("passerelle"), e.get("ha") or [], self.choix, e.get("ssdp") or {}, e.get("dns") or {},
-                      e.get("pages") or {}, (e.get("wifi") or {}).get("points") or [], self.fab, e.get("ssids_ha") or [],
-                      e.get("absents") or {}, net.get("cidr"))
-        avant = {a["cle"]: a.get("via") for a in (e.get("deduit") or {}).get("appareils", [])}
+        def calcul():
+            return deduire(e.get("arp") or {}, net.get("passerelle"), e.get("ha") or [], self.choix, e.get("ssdp") or {}, e.get("dns") or {},
+                           e.get("pages") or {}, (e.get("wifi") or {}).get("points") or [], self.fab, e.get("ssids_ha") or [],
+                           e.get("absents") or {}, net.get("cidr"))
+        res = calcul()
+        anciens = (e.get("deduit") or {}).get("appareils", [])
+        depl = deplacements(anciens, res["appareils"], e.get("arp_avant"))
+        if depl:
+            t = time.time()
+            ch = self.choix.setdefault("appareils", {})
+            migre = False
+            for k, k2 in depl.items():
+                a = next((x for x in anciens if x["cle"] == k), {})
+                e.setdefault("changements_ip", []).append([t, a.get("nom") or k, k[3:], k2[3:]])
+                if k in ch and k2 not in ch:                       # nom / rôle choisis : suivent le répéteur
+                    ch[k2] = ch.pop(k)
+                    migre = True
+                st = self.mesures.pop(k, None)
+                if st is not None:                                 # historique gardé ; la « coupure » en cours = changement d'adresse
+                    p = st.get("pannes") or []
+                    if p and p[-1][1] is None:
+                        p[-1][1] = t
+                        p[-1].append("ip")
+                    st["echecs"], st["premier_echec"] = 0, None
+                    self.mesures[k2] = st
+            for st in self.mesures.values():                       # pertes par point d'accès : nouvelle clé
+                for x in st.get("par_ap") or []:
+                    x[1] = depl.get(x[1], x[1])
+            if migre:
+                _ecrire(DIR / "choix.json", self.choix, indent=1)
+                res = calcul()
+            self.noter("Adresse IP changée : " + ", ".join(f"{k[3:]} → {v[3:]}" for k, v in depl.items()) + " (redémarrage ?)")
+        e["changements_ip"] = [c for c in e.get("changements_ip", []) if c[0] > time.time() - GARDE_S][-30:]
+        avant = {a["cle"]: a.get("via") for a in anciens}
         for a in res["appareils"]:                    # appareil passé de la box à un répéteur (ou l'inverse) — pas les téléphones
-            if not prive(a) and avant.get(a["cle"]) and a.get("via") and avant[a["cle"]] != a["via"]:
+            if not prive(a) and avant.get(a["cle"]) and a.get("via") and avant[a["cle"]] != a["via"] and depl.get(avant[a["cle"]]) != a["via"]:
                 e.setdefault("changements_ap", []).append([time.time(), a["nom"], avant[a["cle"]], a["via"]])
         e["changements_ap"] = [c for c in e.get("changements_ap", []) if c[0] > time.time() - GARDE_S][-60:]
+        e["arp_avant"] = sorted(e.get("arp") or {})
         e["deduit"] = res
 
     # — scan Wi-Fi et données de HA (toutes les 15 min) —
@@ -1508,9 +1730,22 @@ class Diagnostic:
                     w["erreur"] = "aucun réseau capté (puce Wi-Fi désactivée ?)"
             else:
                 w["erreur"] = str(((r or {}).get("json") or {}).get("message") or f"réponse {(r or {}).get('status')}")[:120]
+        brut, err_s = (None, "désactivé") if self.etat.get("survey_impossible", 0) > time.time() else survey(iface)
         cfg = config_ha()
         etats = etats_ha()
         with self.verrou:
+            if brut:
+                occ = occupation(self.etat.get("survey_brut"), brut)
+                self.etat["survey_brut"] = brut
+                if occ and self.etat.get("survey_t"):
+                    self.etat.setdefault("occupation", []).append([w["t"], occ])
+                self.etat["survey_t"] = w["t"]
+                self.etat["survey_erreur"] = None
+            else:
+                self.etat["survey_erreur"] = err_s
+                if err_s != "désactivé":
+                    self.etat["survey_impossible"] = time.time() + 86400        # ré-essayé chaque jour
+            self.etat["occupation"] = [o for o in self.etat.get("occupation", []) if o[0] > time.time() - GARDE_SEAUX_S]
             maison = (self.etat.get("deduit") or {}).get("ssid_maison")
             ancien = {p["bssid"]: p.get("canal") for p in (self.etat.get("wifi") or {}).get("points", [])}
             if w["points"]:
@@ -1577,6 +1812,10 @@ class Diagnostic:
                 ajouter_mesure(st, t, rtt)
                 if c["type"] == "appareil" and c.get("via") and not c.get("prive"):
                     compter_ap(st, t, c["via"], rtt, rtt is None and st.get("echecs") == 2)
+            if any(c["type"] in ("box", "repeteur") and (self.mesures.get(k) or {}).get("echecs", 0) * PING_S >= REDECOUVERTE_APRES_S
+                   for k, c in cib.items()) and t - self._redecouverte >= REDECOUVERTE_S:
+                self._redecouverte = t                    # répéteur redémarré à une autre adresse ? le retrouver vite
+                self._prochain["decouverte"] = t
             for cle in [k for k in self.mesures if k not in cib]:
                 v = self.mesures[cle]
                 if v.get("pannes") and v["pannes"][-1][1] is None:          # plus suivi : coupure close
@@ -1720,7 +1959,11 @@ class Diagnostic:
                   "points_acces": pa, "bssid_sans_appareil": d.get("bssid_sans_appareil", []), "appareils": apps, "wifi": w,
                   "internet": resume_stat(self.mesures.get("internet", {}), t), "hors_reseau": hors,
                   "evenements": ev[-80:], "bilan_7j": bilan, "par_point_d_acces": taux_par_ap(self.mesures, noms_ap, t), "changements_canal": e.get("changements_canal", []),
-                  "changements_ap": e.get("changements_ap", [])[-30:], "box_internet": e.get("box_internet"),
+                  "changements_ap": e.get("changements_ap", [])[-30:], "changements_ip": e.get("changements_ip", []),
+                  "saturation": {"latence": encombrement(self.mesures, infos, t), "occupation": resume_occupation(e.get("occupation") or [], t),
+                                 "occupation_erreur": e.get("survey_erreur"),
+                                 "clients": {p["nom"]: len(p.get("clients") or []) for p in d["points_acces"]}},
+                  "box_internet": e.get("box_internet"),
                   "box_reconnexions": e.get("box_reconnexions", []), "debit": e.get("debit", [])[-20:], "journal": self.journal[:15]}
         an["recommandations"] = recommandations(an)
         return an
@@ -1833,6 +2076,25 @@ def rapport_md(an):
           + (f" ({', '.join(v['fabricants'])})" if v.get("fabricants") else "") for v in w.get("voisins") or []]
     if an.get("changements_canal"):
         L += ["", "Changements de canal (maison) : " + ", ".join(f"{_heure(c[0])} {c[2]}→{c[3]}" for c in an["changements_canal"])]
+    if an.get("changements_ip"):
+        L += ["", "Changements d'adresse IP (box / répéteurs) : " + ", ".join(f"{_heure(c[0])} {c[1]} {c[2]} → {c[3]}" for c in an["changements_ip"])]
+    sat = an.get("saturation") or {}
+    if sat:
+        L += ["", "## Saturation du Wi-Fi", ""]
+        if sat.get("clients"):
+            L.append("Appareils par point d'accès : " + ", ".join(f"{k} {v}" for k, v in sat["clients"].items()))
+        L.append("Occupation des canaux (puce Wi-Fi du Pi, 24 h) : " + ("; ".join(
+            f"canal {o['canal']} ({o['bande']}) {fr(o['occupe_moy_pct'])} % en moyenne, max {fr(o['occupe_max_pct'])} %, pire vers {o['pire_heure']} h"
+            + (f", bruit {o['bruit_dbm']} dBm" if o.get("bruit_dbm") is not None else "") for o in sat.get("occupation") or [])
+            or f"non mesurée ({sat.get('occupation_erreur') or 'pas encore de relevé'})"))
+        for ap, x in (sat.get("latence") or {}).items():
+            li, cl = x.get("liaison") or {}, x.get("appareils") or {}
+            if li:
+                L.append(f"- {ap} ↔ box : latence habituelle {fr(li['latence_mediane_ms'])} ms, lente {fr(li['part_lente_pct'])} % du temps, "
+                         f"pire vers {li['pire_heure']} h ({fr(li['pire_heure_ms'])} ms)")
+            if cl:
+                L.append(f"- appareils de {ap} ralentis ensemble {fr(cl['part_chargee_pct'])} % du temps"
+                         + (" (surtout vers " + ", ".join(f"{k} h" for k, _ in cl["heures"]) + ")" if cl.get("heures") else ""))
     if an.get("debit"):
         L += ["", "Débit internet (Pi, câble, Mbit/s) : " + ", ".join(f"{_heure(d['t'])} " + (fr(d["mbps"]) + (f" ({d['source']})" if d.get("source") else "") if d.get("mbps") is not None
                                                                                             else "échec (" + str(d.get("erreur"))[:80] + ")")

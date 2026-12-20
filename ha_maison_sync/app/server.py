@@ -3,10 +3,13 @@ import json
 import os
 import pathlib
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import carte
+import charge
 import fiabilite
 import reseau
 import sync
@@ -34,6 +37,7 @@ RESEAU = {
     "/api/reseau/choix": lambda body: reseau.DIAG.enregistrer_choix(body),
     "/api/zigbee/carte": lambda body: zigbee.ZB.demander_carte(),
     "/api/fiabilite/calculer": lambda body: fiabilite.FIAB.lancer(),
+    "/api/carte/positions": lambda body: carte.CARTE.enregistrer(body),
 }
 NIVEAUX = {"important": 0, "conseil": 1, "info": 2}
 
@@ -52,6 +56,35 @@ def lecture_zigbee():
 
 def lecture_fiabilite():
     return {"desactive": True} if not _actif("fiabilite_diagnostic") else fiabilite.FIAB.analyse()
+
+
+def lecture_charge():
+    return {"desactive": True} if not _actif("charge_diagnostic") else charge.CH.analyse()
+
+
+def lecture_carte():
+    r = lecture_reseau()
+    z = lecture_zigbee()
+    return carte.CARTE.construire(None if r.get("desactive") else r, None if z.get("desactive") else z)
+
+
+def evenements_recents(duree):
+    """[(début, libellé)] des coupures d'appareils récentes (sans les téléphones) : pour les rapprocher de la charge du Pi et du courant."""
+    t, out = time.time(), []
+    if _actif("reseau_diagnostic"):
+        r = reseau.DIAG.analyse()
+        fixes = {a["nom"] for a in r.get("appareils") or [] if not reseau.prive(a)}
+        for e in r.get("evenements") or []:
+            if e["debut"] < t - duree or e["nature"] == "internet":
+                continue
+            if e["nature"] == "seul" and not (e.get("appareils") and e["appareils"][0] in fixes):
+                continue
+            out.append((e["debut"], e["quoi"][:90]))
+    if _actif("fiabilite_diagnostic"):
+        for e in fiabilite.FIAB.analyse().get("evenements") or []:
+            if e.get("debut", 0) >= t - duree:
+                out.append((e["debut"], ", ".join((e.get("appareils") or [])[:4])))
+    return sorted(out)
 
 
 def extra_fiabilite():
@@ -73,9 +106,9 @@ def extra_fiabilite():
 
 def apercu():
     """Vue d'ensemble : l'essentiel de chaque diagnostic + toutes les conclusions triées par importance."""
-    r, z, f = lecture_reseau(), lecture_zigbee(), lecture_fiabilite()
+    r, z, f, c = lecture_reseau(), lecture_zigbee(), lecture_fiabilite(), lecture_charge()
     rec = []
-    for dom, an in (("wifi", r), ("zigbee", z), ("fiabilite", f)):
+    for dom, an in (("wifi", r), ("zigbee", z), ("fiabilite", f), ("charge", c)):
         for x in an.get("recommandations") or []:
             rec.append(dict(x, domaine=x.get("domaine") or dom))
     rec.sort(key=lambda x: NIVEAUX.get(x.get("niveau"), 3))
@@ -90,6 +123,8 @@ def apercu():
                                                        "travail": r.get("travail")},
             "zigbee": None if z.get("desactive") else {"connecte": z.get("connecte"), "erreur": z.get("erreur"), "pont": z.get("pont"),
                                                       "resume": z.get("resume")},
+            "charge": None if c.get("desactive") else {"pi": c.get("pi"), "pics": len(c.get("pics") or []),
+                                                      "gros": (c.get("conteneurs") or [])[:3], "echantillons": c.get("echantillons_24h")},
             "fiabilite": None if f.get("desactive") else {"resume": f.get("resume"), "bilan": f.get("bilan"), "maj": f.get("maj"),
                                                          "erreur": f.get("erreur"), "travail": f.get("travail"), "jours": f.get("jours"),
                                                          "pires": [{k: a.get(k) for k in ("nom", "liaison", "seul", "duree_s")}
@@ -97,7 +132,8 @@ def apercu():
 
 
 
-LECTURES = {"/api/reseau": lecture_reseau, "/api/zigbee": lecture_zigbee, "/api/fiabilite": lecture_fiabilite, "/api/apercu": apercu}
+LECTURES = {"/api/reseau": lecture_reseau, "/api/zigbee": lecture_zigbee, "/api/fiabilite": lecture_fiabilite, "/api/apercu": apercu,
+            "/api/charge": lecture_charge, "/api/carte": lecture_carte}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -198,7 +234,8 @@ if __name__ == "__main__":
     o = sync.options()
     for nom, demarrer in (("reseau_diagnostic", lambda: reseau.DIAG.demarrer(o.get("reseau_test_debit_heures", 6))),
                           ("zigbee_diagnostic", lambda: zigbee.ZB.demarrer(reseau.config_ha())),
-                          ("fiabilite_diagnostic", lambda: fiabilite.FIAB.demarrer(extra_fiabilite))):
+                          ("fiabilite_diagnostic", lambda: fiabilite.FIAB.demarrer(extra_fiabilite)),
+                          ("charge_diagnostic", lambda: charge.CH.demarrer(evenements_recents))):
         if o.get(nom, True):
             try:
                 demarrer()

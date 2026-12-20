@@ -1,4 +1,4 @@
-"""Rapport lisible commun (exports/reseau/rapport.md) : réseau Wi-Fi, Zigbee / MQTT, fiabilité des appareils."""
+"""Rapport lisible commun (exports/reseau/rapport.md) : réseau Wi-Fi, charge du Pi, Zigbee / MQTT, fiabilité des appareils."""
 import time
 
 
@@ -48,6 +48,12 @@ def zigbee_md(an):
                  f"{_duree(a.get('hors_ligne_7j_s')) if a.get('hors_ligne_7j_s') else '—'} | {a.get('echecs_7j', 0)} | "
                  f"{parent} | "
                  f"{a.get('profondeur') if a.get('profondeur') is not None else '—'} | {_h(a.get('dernier'))} |")
+    tr = an.get("trafic") or {}
+    if tr.get("mesure_h"):
+        L += ["", f"## Trafic Zigbee ({_fr(tr['mesure_h'], 1)} h mesurées sur 24 h)", "",
+              f"{tr.get('par_h')} messages par heure en moyenne · pire heure {tr.get('pire_h')} · pire minute {tr.get('pire_min')} ({_h(tr.get('pire_min_t'))})", "",
+              "| Appareil | Messages / h (moy. 24 h) | Pire heure | Messages 24 h |", "|---|---|---|---|"]
+        L += [f"| {x['nom']} | {x['par_h']} | {x['pire_h']} | {x['messages_24h']} |" for x in tr.get("appareils") or []]
     st = an.get("statuts") or []
     if st:
         L += ["", "## Autres appareils MQTT (dernière volonté)", "", "| Sujet | État | Coupures 24 h | Coupures 7 j | Hors ligne 7 j |", "|---|---|---|---|---|"]
@@ -90,7 +96,56 @@ def fiabilite_md(an):
     return L
 
 
-def complet(an_r, an_z, an_f):
+def charge_md(an):
+    if not an:
+        return []
+    L = ["", f"# Charge du Raspberry Pi et de HA — {_h(an.get('maj'))}", ""]
+    pi = an.get("pi") or {}
+    c, m, t, f = pi.get("cpu") or {}, pi.get("memoire") or {}, pi.get("temperature") or {}, pi.get("frequence") or {}
+    ch = pi.get("charge") or []
+    L.append(f"{pi.get('coeurs') or '?'} cœurs · processeur {_fr(c.get('actuel'))} % (24 h : moyenne {_fr(c.get('moy_24h'))} %, 95 % du temps sous "
+             f"{_fr(c.get('p95_24h'))} %, pointe {_fr(c.get('max_24h'))} %, {c.get('minutes_90', 0)} min au-dessus de 90 %) · charge moyenne "
+             f"{' / '.join(_fr(x, 2) for x in ch) or '—'} · attente du disque {_fr(pi.get('iowait_moy_24h'), 1)} % · mémoire "
+             f"{_fr(m.get('dispo_mo'))} Mo libres sur {_fr(m.get('total_mo'))} (au plus bas {_fr(m.get('dispo_min_24h_mo'))}), échange "
+             f"{_fr(m.get('swap_utilise_mo'))}/{_fr(m.get('swap_mo'))} Mo · température {_fr(t.get('actuelle'), 1)} °C (max 24 h "
+             f"{_fr(t.get('max_24h'), 1)}) · fréquence {_fr(f.get('actuelle'))}/{_fr(f.get('max'))} MHz"
+             + (f" · ventilateur {pi['ventilateur_tr_min']} tr/min" if pi.get("ventilateur_tr_min") is not None else "")
+             + (f" · disque {pi['disque']['utilise_go']}/{pi['disque']['total_go']} Go" if pi.get("disque") else ""))
+    al = pi.get("alimentation") or {}
+    L.append(f"Alimentation du Pi : {'SOUS-TENSION' if al.get('sous_tension') or al.get('etat_ha') == 'on' else 'correcte'}"
+             f" · sous-tensions en 7 jours : {len(al.get('episodes_7j') or [])}")
+    if an.get("conteneurs_erreur"):
+        L.append(f"Statistiques des add-ons : {an['conteneurs_erreur']}")
+    L += ["", "## Conclusions", ""] + [f"- **{x['niveau']}** — {x['texte']}" for x in an.get("recommandations") or []]
+    if an.get("conteneurs"):
+        L += ["", "## HA et add-ons (24 h)", "", "| Conteneur | Processeur moy. | Processeur max | Part de la charge | Mémoire (Mo, max) |", "|---|---|---|---|---|"]
+        L += [f"| {x['nom']} | {_fr(x['cpu_moy'], 1)} % | {_fr(x['cpu_max'], 1)} % | {_fr(x['part_pct'])} % | {_fr(x['mem_mo'])} ({_fr(x['mem_max_mo'])}) |"
+              for x in an["conteneurs"]]
+    if an.get("pics"):
+        L += ["", "## Pics du processeur (≥ 90 % pendant 3 min ou plus)", ""]
+        L += [f"- {_h(p['debut'])} · {_duree(p['fin'] - p['debut'])} · max {_fr(p['cpu_max'])} % · {', '.join(p.get('conteneurs') or [])}" for p in an["pics"]]
+    hs = an.get("heures") or []
+    if hs:
+        L += ["", "## Par heure (7 jours) : processeur moyen / max, température max, mémoire libre min", ""]
+        L += [" · ".join(f"{_h(x[0])[6:8]}h {_fr(x[1] / x[2] if x[2] else None)}/{_fr(x[3])} %, {_fr(x[4])} °C, {_fr(x[5])} Mo" for x in hs[i:i + 6])
+              for i in range(max(0, len(hs) - 48), len(hs), 6)]
+    b = an.get("base") or {}
+    if b:
+        L += ["", f"## Historique de HA ({_h(b.get('t'))}) : base {_fr(b.get('taille_mo'))} Mo, {_fr(b.get('total_24h'))} états écrits en 24 h", "",
+              "| Entité | Écritures / h |", "|---|---|"]
+        L += [f"| {x['entite']} | {x['par_h']} |" for x in b.get("bavardes") or []]
+        for nom, s in (b.get("tension") or {}).items():
+            L += ["", f"Tension « {nom} » (7 j) : médiane {_fr(s['mediane'], 1)} V, min {_fr(s['min'], 1)}, max {_fr(s['max'], 1)} ; hors norme : "
+                  + (", ".join(f"{_h(x[0])} {_fr(x[2], 1)} V" for x in s["hors_norme"][-8:]) or "jamais") + " ; chutes brutales : "
+                  + (", ".join(f"{_h(x[0])} {_fr(x[1], 1)} V (au lieu de {_fr(x[2], 1)})" for x in s["chutes"][-8:]) or "aucune")]
+        if b.get("tension_et_coupures"):
+            L += ["Coupures au même moment : " + ", ".join(f"{_h(x['t'])} {x['quoi']}" for x in b["tension_et_coupures"][-10:])]
+    if an.get("coupures_et_cpu"):
+        L += ["", "Processeur pendant les coupures des dernières 24 h : " + ", ".join(f"{_h(x['t'])} {_fr(x['cpu_max'])} %" for x in an["coupures_et_cpu"])]
+    return L
+
+
+def complet(an_r, an_z, an_f, an_c=None):
     import reseau
     L = reseau.rapport_md(an_r).rstrip("\n").split("\n") if an_r else ["# Diagnostic réseau", "", "Pas encore d'analyse."]
-    return "\n".join(L + zigbee_md(an_z) + fiabilite_md(an_f)) + "\n"
+    return "\n".join(L + charge_md(an_c) + zigbee_md(an_z) + fiabilite_md(an_f)) + "\n"

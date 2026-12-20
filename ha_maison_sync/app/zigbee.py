@@ -35,6 +35,9 @@ ECHEC_RE = re.compile(r"(?i)failed|timeout|timed out|delivery|no network route|n
 CITE_RE = re.compile(r"['\"]([^'\"]{1,64})['\"]")
 ADAPTATEUR_RE = re.compile(r"(?i)adapter|coordinator|ezsp|\bash\b|serial|watchdog|ncp|port closed|disconnected")
 HEX_RE = re.compile(r"0x[0-9a-fA-F]{8,16}")
+ZB_BAVARD_H = 360               # appareil : un message toutes les 10 s
+ZB_CHARGE_H = 6000              # réseau : plus d'un message par seconde et demie en moyenne
+ZB_SATURE_MIN = 900             # réseau : 15 messages par seconde pendant une minute
 STATUT_TOPICS = ("+/status", "+/availability", "ebusd/global/running", "ebusd/global/signal")
 EN_LIGNE = {"online", "true", "1", "on", "connected"}
 HORS_LIGNE = {"offline", "false", "0", "off", "disconnected"}
@@ -334,6 +337,10 @@ def _t_iso(v):
         return None
 
 
+def _heure(t):
+    return time.strftime("%d/%m %H:%M", time.localtime(t)) if t else "?"
+
+
 def _fr(v, d=0):
     return f"{v:.{d}f}".replace(".", ",") if isinstance(v, (int, float)) else "?"
 
@@ -400,6 +407,12 @@ def traiter(etat, base, topic, charge, t):
         return None
     a = _appareil(etat, reste)
     a["dernier"] = t
+    h = str(int(t // 3600))                                   # trafic : messages par heure (appareil) et par minute (réseau)
+    mh = a.setdefault("msg_h", {})
+    mh[h] = mh.get(h, 0) + 1
+    mm = etat.setdefault("msg_min", {})
+    m = str(int(t // 60))
+    mm[m] = mm.get(m, 0) + 1
     if isinstance(v.get("linkquality"), (int, float)):
         h = str(int(t // 3600))
         x = a["lqi_h"].setdefault(h, [v["linkquality"], v["linkquality"], 0, 0])     # min, max, somme, nombre
@@ -498,7 +511,7 @@ def lire_carte(rep, appareils):
     noeuds = {n.get("ieeeAddr"): n for n in val.get("nodes") or [] if isinstance(n, dict)}
     nom = {k: (n.get("friendlyName") or ("Coordinateur" if n.get("type") == "Coordinator" else "?")) for k, n in noeuds.items()}
     out = {nom[k]: {"type": n.get("type"), "parent": None, "lqi_parent": None, "profondeur": None, "voisins": 0, "enfants": 0,
-                    "meilleur_lqi": None} for k, n in noeuds.items()}
+                    "meilleur_lqi": None, "liens": []} for k, n in noeuds.items()}
     for l in val.get("links") or []:
         s = (l.get("source") or {}).get("ieeeAddr") or l.get("sourceIeeeAddr")
         c = (l.get("target") or {}).get("ieeeAddr") or l.get("targetIeeeAddr")
@@ -508,6 +521,8 @@ def lire_carte(rep, appareils):
             continue
         a, b = out[nom[s]], out[nom[c]]
         a["voisins"] += 1
+        if isinstance(lqi, (int, float)) and nom[c] != nom[s]:
+            a["liens"].append([nom[c], lqi, rel])
         if isinstance(lqi, (int, float)) and (a["meilleur_lqi"] is None or lqi > a["meilleur_lqi"]):
             a["meilleur_lqi"] = lqi
         if rel == 1:                                  # s est l'enfant de c
@@ -515,6 +530,8 @@ def lire_carte(rep, appareils):
             b["enfants"] += 1
         if isinstance(l.get("depth"), int) and l["depth"] < 15:      # 15 et plus = profondeur inconnue (EmberZNet)
             a["profondeur"] = l["depth"] if a["profondeur"] is None else min(a["profondeur"], l["depth"])
+    for v in out.values():                            # voisins les mieux reçus (carte du maillage)
+        v["liens"] = sorted(v["liens"], key=lambda x: -x[1])[:5]
     return out
 
 
@@ -524,6 +541,8 @@ def nettoyer(etat, t, garde=GARDE_S):
         a["transitions"] = [x for x in a["transitions"] if x[0] > lim][-200:]
         a["echecs"] = [x for x in a["echecs"] if x[0] > lim][-200:]
         a["lqi_h"] = {h: v for h, v in a["lqi_h"].items() if int(h) * 3600 > lim}
+        a["msg_h"] = {h: v for h, v in (a.get("msg_h") or {}).items() if int(h) * 3600 > lim}
+    etat["msg_min"] = {m: v for m, v in (etat.get("msg_min") or {}).items() if int(m) * 60 > t - 86400}
     for s in etat["statuts"].values():
         s["transitions"] = [x for x in s["transitions"] if x[0] > lim][-300:]
     etat["pont_etats"] = [x for x in etat["pont_etats"] if x[0] > lim][-100:]
@@ -595,7 +614,10 @@ def analyser(etat, t, conf=None, usb3=None, connecte=None, erreur=None):
                          redemarrages_7j=len(etat.get("broker_redemarrages") or [])),
           "appareils": apps, "statuts": statuts,
           "carte_t": (etat.get("carte") or {}).get("t"), "carte_en_cours": bool(etat.get("carte_demandee")),
-          "usb3": usb3 or [], "sante_t": (etat.get("sante") or {}).get("t")}
+          "usb3": usb3 or [], "sante_t": (etat.get("sante") or {}).get("t"),
+          "liens": {n: v.get("liens") or [] for n, v in carte.items() if v.get("liens")},
+          "coordinateur": next((n for n, v in carte.items() if v.get("type") == "Coordinator"), None)}
+    an["trafic"] = trafic(etat, t)
     an["resume"] = {"total": len(apps), "en_ligne": len([a for a in apps if a["dispo"] != "offline"]),
                     "hors_ligne": [a["nom"] for a in apps if a["dispo"] == "offline"],
                     "routeurs": len([a for a in apps if a["type"] == "Router"]), "terminaux": len([a for a in apps if a["type"] == "EndDevice"]),
@@ -603,6 +625,28 @@ def analyser(etat, t, conf=None, usb3=None, connecte=None, erreur=None):
                     "batterie_faible": [a["nom"] for a in apps if (a["batterie"] is not None and a["batterie"] <= BATTERIE_FAIBLE) or a["batterie_basse"]]}
     an["recommandations"] = recommandations(an)
     return an
+
+
+def trafic(etat, t):
+    """Messages reçus de Zigbee2MQTT : par appareil (moyenne horaire sur 24 h, pire heure), réseau entier (par heure, pire minute)."""
+    h0 = int(t // 3600) - 24
+    par = []
+    for nom, a in etat["appareils"].items():
+        mh = {int(h): v for h, v in (a.get("msg_h") or {}).items() if int(h) > h0}
+        if mh:
+            heures = max(1, min(24, len(mh)))
+            par.append({"nom": nom, "messages_24h": sum(mh.values()), "par_h": round(sum(mh.values()) / heures), "pire_h": max(mh.values())})
+    par.sort(key=lambda x: -x["par_h"])
+    mm = {int(m): v for m, v in (etat.get("msg_min") or {}).items() if int(m) * 60 > t - 86400}
+    if not mm:
+        return {"appareils": par[:15], "mesure_h": 0}
+    duree_h = max(1 / 60, (max(mm) - min(mm) + 1) / 60)
+    pire = max(mm.items(), key=lambda kv: kv[1])
+    par_h = {}
+    for m, v in mm.items():
+        par_h[m // 60] = par_h.get(m // 60, 0) + v
+    return {"appareils": par[:15], "mesure_h": round(duree_h, 1), "total_24h": sum(mm.values()),
+            "par_h": round(sum(mm.values()) / duree_h), "pire_h": max(par_h.values()), "pire_min": pire[1], "pire_min_t": pire[0] * 60}
 
 
 def _faible(a):
@@ -661,6 +705,21 @@ def recommandations(an):
         if a["echecs_7j"] >= 5:
             dire("conseil", f"« {a['nom']} » : {a['echecs_7j']} commandes non délivrées en 7 jours"
                             + (f" (parent « {a['parent']} », liaison {a['lqi_parent']})" if a.get("parent") else "") + ".")
+    tr = an.get("trafic") or {}
+    if tr.get("mesure_h", 0) >= 1:
+        if (tr.get("pire_min") or 0) >= ZB_SATURE_MIN:
+            dire("important", f"Réseau Zigbee encombré : jusqu'à {tr['pire_min']} messages en une minute (le {_heure(tr['pire_min_t'])}), "
+                              f"{tr['par_h']} par heure en moyenne : les commandes partent en retard ou se perdent.")
+        elif (tr.get("par_h") or 0) >= ZB_CHARGE_H:
+            dire("conseil", f"Réseau Zigbee chargé : {tr['par_h']} messages par heure en moyenne (pointe {tr['pire_min']} par minute).")
+        for x in tr.get("appareils") or []:
+            if x["par_h"] >= ZB_BAVARD_H:
+                dire("conseil", f"« {x['nom']} » envoie {x['par_h']} messages par heure (un toutes les {max(1, round(3600 / x['par_h']))} s) : il "
+                                "encombre le Zigbee. Espacer ses rapports (Zigbee2MQTT → l'appareil → « Reporting », ou ses options), "
+                                "ou retirer les valeurs inutiles qu'il publie.")
+        if (tr.get("pire_min") or 0) < ZB_SATURE_MIN and (tr.get("par_h") or 0) < ZB_CHARGE_H:
+            dire("info", f"Trafic Zigbee : {tr['par_h']} messages par heure en moyenne, au plus {tr['pire_min']} en une minute ({_fr(tr['mesure_h'], 1)} h "
+                         "mesurées) : loin de l'encombrement (le Zigbee en écoule plusieurs dizaines par seconde).")
     faibles = [a for a in apps if _faible(a) and a["dispo"] != "offline" and a["coupures_7j"] < 3]
     if faibles:
         dire("info", "Liaison faible (sans coupure pour l'instant) : " + ", ".join(f"{a['nom']} ({a['lqi_moy_24h'] or a['lqi']})" for a in faibles[:8])

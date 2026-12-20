@@ -759,21 +759,23 @@ def export_history(ex, log, repo=None, now=None):
 
 def export_reseau(o, ex, log):
     """Diagnostics (réseau Wi-Fi, Zigbee / MQTT, fiabilité des appareils) : exports/reseau/, masqués, + rapport.md commun."""
-    actifs = [n for n in ("reseau_diagnostic", "zigbee_diagnostic", "fiabilite_diagnostic") if o.get(n, True)]
+    actifs = [n for n in ("reseau_diagnostic", "zigbee_diagnostic", "fiabilite_diagnostic", "charge_diagnostic") if o.get(n, True)]
     if not actifs:
         shutil.rmtree(ex / "reseau", ignore_errors=True)
         return
+    import charge
     import fiabilite
     import rapport
     import reseau
     import zigbee
     d = ex / "reseau"
-    for f, n in (("diagnostic.json", "reseau_diagnostic"), ("zigbee.json", "zigbee_diagnostic"), ("fiabilite.json", "fiabilite_diagnostic")):
+    for f, n in (("diagnostic.json", "reseau_diagnostic"), ("zigbee.json", "zigbee_diagnostic"), ("fiabilite.json", "fiabilite_diagnostic"),
+                 ("charge.json", "charge_diagnostic")):
         if n not in actifs:
             (d / f).unlink(missing_ok=True)
-    an_r = an_z = an_f = None
+    an_r = an_z = an_f = an_c = None
     for n, fn in (("reseau_diagnostic", lambda: reseau.DIAG.exporter(ex, log)), ("zigbee_diagnostic", lambda: zigbee.ZB.exporter(ex, log)),
-                  ("fiabilite_diagnostic", lambda: fiabilite.FIAB.exporter(ex, log))):
+                  ("fiabilite_diagnostic", lambda: fiabilite.FIAB.exporter(ex, log)), ("charge_diagnostic", lambda: charge.CH.exporter(ex, log))):
         if n not in actifs:
             continue
         try:
@@ -785,11 +787,13 @@ def export_reseau(o, ex, log):
             an_r = res
         elif n == "zigbee_diagnostic":
             an_z = res
+        elif n == "charge_diagnostic":
+            an_c = res
         else:
             an_f = res
-    if an_r or an_z or an_f:
+    if an_r or an_z or an_f or an_c:
         d.mkdir(parents=True, exist_ok=True)
-        (d / "rapport.md").write_text(rapport.complet(an_r, an_z, an_f), encoding="utf-8")
+        (d / "rapport.md").write_text(rapport.complet(an_r, an_z, an_f, an_c), encoding="utf-8")
 
 
 def export(force=False):

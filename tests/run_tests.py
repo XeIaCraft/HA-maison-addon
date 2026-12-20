@@ -484,7 +484,7 @@ ok("iPhone" not in _js and "Téléphone A" not in _js and "192.168.1.60" not in 
    "réseau : téléphones et appareils inconnus seulement comptés (pas de présence dans l'historique Git)")
 ok("Télé salon" in _js and "Répéteur buanderie" in _md and "## Conclusions" in _md and _lg6 and "🌐" in _lg6[0], "réseau : export lisible (rapport.md)")
 _o = sync.options(); _ex7 = _pl.Path(_tf.mkdtemp()); (_ex7 / "reseau").mkdir()
-sync.export_reseau(dict(_o, reseau_diagnostic=False, zigbee_diagnostic=False, fiabilite_diagnostic=False), _ex7, _lg6.append)
+sync.export_reseau(dict(_o, reseau_diagnostic=False, zigbee_diagnostic=False, fiabilite_diagnostic=False, charge_diagnostic=False), _ex7, _lg6.append)
 _ex8 = _pl.Path(_tf.mkdtemp()); (_ex8 / "reseau").mkdir(); (_ex8 / "reseau" / "diagnostic.json").write_text("{}")
 sync.export_reseau(dict(_o, reseau_diagnostic=False, zigbee_diagnostic=False), _ex8, _lg6.append)
 ok(not (_ex7 / "reseau").exists() and not (_ex8 / "reseau" / "diagnostic.json").exists(),
@@ -1028,6 +1028,208 @@ for _k, _v in zip(("HA_MAISON_WS_URL", "HA_MAISON_WS_TOKEN"), _ws_avant):
         os.environ.pop(_k, None)
     else:
         os.environ[_k] = _v
+
+# ───────── 0.12 : répéteur qui change d'adresse IP (redémarrage) ≠ coupure de 54 min ─────────
+_M = "c4:e9:84:00:00:01"
+_av = [{"cle": "ip:192.168.128.157", "role": "repeteur", "ip": "192.168.128.157", "mac": _M, "nom": "WA850RE", "via": "box"},
+       {"cle": "ip:192.168.128.142", "role": "appareil", "ip": "192.168.128.142", "mac": _M, "nom": "Détecteur", "ha": True,
+        "via": "ip:192.168.128.157"}]
+_ap = [{"cle": "ip:192.168.129.40", "role": "repeteur", "ip": "192.168.129.40", "mac": _M, "nom": "TL-WA850RE", "via": "box"},
+       {"cle": "ip:192.168.128.142", "role": "appareil", "ip": "192.168.128.142", "mac": _M, "nom": "Détecteur", "ha": True,
+        "via": "ip:192.168.129.40"}]
+ok(reseau.deplacements(_av, _ap) == {"ip:192.168.128.157": "ip:192.168.129.40"}, "0.12 : répéteur retrouvé à sa nouvelle adresse IP (même MAC)")
+ok(reseau.deplacements(_av, _ap + [{"cle": "ip:192.168.129.41", "role": "appareil", "ip": "192.168.129.41", "mac": _M, "nom": "?"}]) == {},
+   "0.12 : deux nouvelles adresses possibles → pas de rapprochement hasardeux")
+_dg = reseau.Diagnostic()
+_dg.choix = {"appareils": {"ip:192.168.128.157": {"nom": "Répéteur cuisine", "role": "repeteur"}}, "bssid": {}}
+_dg.etat = {"deduit": {"appareils": _av, "points_acces": []}, "arp": {"192.168.129.40": _M, "192.168.128.142": _M}, "reseau": {}}
+_dg.mesures = {"ip:192.168.128.157": {"nom": "WA850RE", "type": "repeteur", "pannes": [[1000.0, None]], "echecs": 200},
+               "ip:192.168.128.142": {"nom": "Détecteur", "type": "appareil", "pannes": [], "par_ap": [[0, "ip:192.168.128.157", 10, 0, 0]]}}
+_orig_ded = reseau.deduire
+_appels = []
+reseau.deduire = lambda *a, **k: (_appels.append(dict(a[3]["appareils"])), {"appareils": _ap, "points_acces": []})[1]
+_dg._deduire()
+reseau.deduire = _orig_ded
+_stm = _dg.mesures.get("ip:192.168.129.40") or {}
+ok("ip:192.168.128.157" not in _dg.mesures and _stm.get("pannes", [[0, 0]])[-1][1] is not None and _stm["pannes"][-1][2:] == ["ip"]
+   and _dg.mesures["ip:192.168.128.142"]["par_ap"][0][1] == "ip:192.168.129.40",
+   "0.12 : historique du répéteur gardé, « coupure » close et marquée changement d'adresse, pertes par point d'accès suivies")
+ok(_dg.choix["appareils"].get("ip:192.168.129.40", {}).get("nom") == "Répéteur cuisine" and len(_appels) == 2
+   and not _dg.etat.get("changements_ap") and _dg.etat["changements_ip"][0][2:] == ["192.168.128.157", "192.168.129.40"],
+   "0.12 : nom choisi déplacé, pas de faux « changement de point d'accès » du détecteur, changement d'IP noté")
+_evip = reseau.evenements({"r": {"pannes": [[1000.0, 4255.0, "ip"]]}}, {"r": {"nom": "WA850RE", "type": "repeteur", "via": "box"}}, 5000)
+ok(_evip and _evip[0]["changement_ip"] and "autre adresse IP" in _evip[0]["quoi"], "0.12 : événement marqué « a changé d'adresse IP »")
+_rcip = reseau.recommandations({"changements_ip": [[1000.0, "WA850RE", "192.168.128.157", "192.168.129.40"]], "points_acces": [], "appareils": [],
+                                 "wifi": {}, "internet": {}, "bilan_7j": {}, "evenements": []})
+ok(any("changé d'adresse IP 1 fois" in r["texte"] for r in _rcip), "0.12 : conclusion « a changé d'adresse IP (redémarré ?) »")
+
+# ───────── 0.12 : charge du Pi, tension du secteur, saturation Wi-Fi / Zigbee, carte ─────────
+import charge, carte, rapport as _rap, urllib  # noqa: E402
+from types import SimpleNamespace as _ns  # noqa: E402
+_c1 = charge.lire_cpu("cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 1 2 3")
+_c2 = charge.lire_cpu("cpu  300 0 200 900 200 0 0 0 0 0")
+ok(_c1 == (200, 100, 1000) and charge.pourcent_cpu(_c1, _c2) == (50.0, 16.7) and charge.pourcent_cpu(_c2, _c1) == (None, None),
+   "charge : processeur depuis /proc/stat (occupé, attente disque, compteurs remis à zéro)")
+_mi = charge.lire_memoire("MemTotal:  8192000 kB\nMemFree: 100 kB\nMemAvailable:  4096000 kB\nSwapTotal: 204800 kB\nSwapFree: 102400 kB\n")
+ok(_mi == {"total_mo": 8000, "dispo_mo": 4000, "swap_mo": 200, "swap_utilise_mo": 100} and charge.lire_memoire("") is None, "charge : mémoire depuis /proc/meminfo")
+_sy = _pl.Path(_tf.mkdtemp())
+for _rel, _v in (("class/thermal/thermal_zone0/type", "gpu-thermal"), ("class/thermal/thermal_zone0/temp", "40000"),
+                 ("class/thermal/thermal_zone1/type", "cpu-thermal"), ("class/thermal/thermal_zone1/temp", "61250"),
+                 ("devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", "1500000"), ("devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", "2400000"),
+                 ("class/hwmon/hwmon0/name", "pwmfan"), ("class/hwmon/hwmon0/fan1_input", "3100"),
+                 ("class/hwmon/hwmon1/name", "rpi_volt"), ("class/hwmon/hwmon1/in0_lcrit_alarm", "1")):
+    (_sy / _rel).parent.mkdir(parents=True, exist_ok=True); (_sy / _rel).write_text(_v + "\n")
+ok(charge.capteurs_systeme(_sy) == {"temp": 61.2, "freq": 1500, "freq_max": 2400, "ventilateur": 3100, "sous_tension": True}
+   or charge.capteurs_systeme(_sy) == {"temp": 61.3, "freq": 1500, "freq_max": 2400, "ventilateur": 3100, "sous_tension": True},
+   "charge : température du processeur (zone cpu), fréquence, ventilateur, sous-tension du Pi")
+_t0 = 1_900_000_000
+_mins = [[_t0 + i * 60, 95.0 if 10 <= i < 15 or 30 <= i < 32 else 20.0, 1.0, 55.0, 3000, 2400] for i in range(60)]
+_pk = charge.pics(_mins)
+ok(len(_pk) == 1 and _pk[0]["debut"] == _t0 + 600 and _pk[0]["fin"] == _t0 + 15 * 60 and _pk[0]["cpu_max"] == 95.0,
+   "charge : pic = 3 min ou plus au-dessus de 90 % (un pic de 2 min ignoré)")
+_tv = [(_t0 + i * 60, str(232 + (i % 3))) for i in range(300)] + [(_t0 + 300 * 60, "205.5"), (_t0 + 301 * 60, "233"), (_t0 + 302 * 60, "unavailable")]
+_an_t = charge.analyser_tension(_tv, _t0 + 303 * 60)
+ok(_an_t and _an_t["mediane"] == 233.0 and _an_t["min"] == 205.5 and len(_an_t["hors_norme"]) == 1 and _an_t["hors_norme"][0][2] == 205.5
+   and len(_an_t["chutes"]) == 1 and charge.analyser_tension([(_t0 + i, "3.7") for i in range(20)], _t0 + 30) is None,
+   "charge : tension du secteur (médiane, sortie de la norme 207–253 V, chute brutale ; une pile n'est pas le secteur)")
+ok(charge.episodes_on([(1, "off"), (2, "on"), (5, "off"), (9, "on")]) == [[2, 5], [9, None]], "charge : périodes de sous-tension du Pi")
+_ct = [[_t0 + i * 300, {"ccab4aaf_frigate": [60.0 + i, 900, "Frigate"], "core": [10.0, 700, "Home Assistant"]}] for i in range(10)]
+_rc = charge.resume_conteneurs(_ct, _t0 + 3000)
+ok(_rc[0]["nom"] == "Frigate" and _rc[0]["cpu_max"] == 69.0 and _rc[0]["part_pct"] == 87 and _rc[1]["mem_mo"] == 700,
+   "charge : part de chaque add-on dans la charge (Frigate en tête)")
+_cfg12 = _pl.Path(_tf.mkdtemp()); (_cfg12 / ".storage").mkdir()
+(_cfg12 / ".storage" / "core.entity_registry").write_text(json.dumps({"data": {"entities": [
+    {"entity_id": "sensor.hotte_cuisine_tension", "device_id": "d1", "original_name": "Tension", "original_device_class": "voltage", "unit_of_measurement": "V"},
+    {"entity_id": "sensor.pile_tension", "device_id": "d2", "device_class": "voltage", "unit_of_measurement": "mV"},
+    {"entity_id": "sensor.vieux_tension", "original_device_class": "voltage", "disabled_by": "user"},
+    {"entity_id": "binary_sensor.rpi_power_status", "platform": "rpi_power"}]}}))
+(_cfg12 / ".storage" / "core.device_registry").write_text(json.dumps({"data": {"devices": [{"id": "d1", "name": "Hotte cuisine"}]}}))
+ok(charge.entites_tension(_cfg12) == ({"sensor.hotte_cuisine_tension": "Hotte cuisine Tension"}, "binary_sensor.rpi_power_status"),
+   "charge : capteurs de tension du secteur et alimentation du Pi trouvés dans le registre")
+(_cfg12 / ".storage" / "core.entity_registry").write_text(json.dumps({"data": {"entities": [
+    {"entity_id": "sensor.telephone_x_batterie", "platform": "mobile_app"}, {"entity_id": "sensor.hotte_cuisine_tension", "platform": "tplink"}]}}))
+_pv = charge.entites_privees(_cfg12)
+ok(charge.masquer("sensor.telephone_x_batterie", _pv) == "sensor.(appareil personnel)" and charge.masquer("device_tracker.tel_y", _pv) == "device_tracker.(appareil personnel)"
+   and charge.masquer("sensor.hotte_cuisine_tension", _pv) == "sensor.hotte_cuisine_tension",
+   "charge : entités des téléphones jamais nommées dans la liste des entités bavardes")
+_et = {"coeurs": 4, "minutes": [[_t0 + i * 60, 95.0 if i < 40 else 50.0, 2.0, 81.0 if i < 40 else 60.0, 300, 1500 if i < 40 else 2400] for i in range(120)],
+       "heures": [], "conteneurs": _ct, "memoire": {"total_mo": 8000, "dispo_mo": 500, "swap_mo": 0, "swap_utilise_mo": 0},
+       "systeme": {"temp": 60.0, "freq": 2400, "freq_max": 2400, "sous_tension": True}, "charge": [3.9, 3.5, 3.0],
+       "base": {"t": _t0, "taille_mo": 900, "total_24h": 50000, "bavardes": [{"entite": "sensor.puissance", "lignes_24h": 30000, "par_h": 1250}],
+                "tension": {"Hotte cuisine Tension": _an_t}, "tension_et_coupures": [], "pi_episodes": [[_t0, _t0 + 60]]}}
+_anc = charge.analyser(_et, _t0 + 120 * 60, [(_t0 + 600, "Hotte")])
+_txt = " ".join(r["texte"] for r in _anc["recommandations"])
+ok(_anc["pi"]["cpu"]["minutes_90"] == 40 and len(_anc["pics"]) == 1 and _anc["pics"][0]["conteneurs"][0] == "Frigate"
+   and _anc["recommandations"][0]["niveau"] == "important" and "Coral" in _txt and "Frigate" in _txt,
+   "charge : processeur saturé → conclusion importante avec l'add-on responsable (Frigate → Coral)")
+ok("sature" in _txt and "Mémoire du Pi presque pleine" in _txt and ("alimentation" in _txt.lower()) and "sensor.puissance" in _txt
+   and _anc["coupures_et_cpu"] and _anc["coupures_et_cpu"][0]["quoi"] == "Hotte",
+   "charge : mémoire, alimentation, entité trop bavarde et coupure pendant un pic signalées")
+_md12 = "\n".join(_rap.charge_md(_anc))
+ok("# Charge du Raspberry Pi" in _md12 and "Frigate" in _md12 and "SOUS-TENSION" in _md12 and "Hotte cuisine Tension" in _md12,
+   "rapport : section « Charge du Pi » (add-ons, alimentation, tension du secteur)")
+
+# saturation du Wi-Fi
+_iw = ("Survey data from wlan0\n\tfrequency:\t\t\t2412 MHz\n\tnoise:\t\t\t\t-92 dBm\n\tchannel active time:\t\t1000 ms\n\tchannel busy time:\t\t300 ms\n"
+       "Survey data from wlan0\n\tfrequency:\t\t\t2452 MHz [in use]\n\tnoise:\t\t\t\t-88 dBm\n\tchannel active time:\t\t2000 ms\n\tchannel busy time:\t\t1400 ms\n"
+       "Survey data from wlan0\n\tfrequency:\t\t\t2457 MHz\n")
+_sv = reseau.lire_survey(_iw)
+ok(_sv[2452] == {"bruit": -88, "actif_ms": 2000, "occupe_ms": 1400, "en_cours": True} and _sv[2457]["actif_ms"] is None, "Wi-Fi : relevé « iw survey dump » lu")
+_sv2 = {2412: dict(_sv[2412], actif_ms=2000, occupe_ms=400), 2452: dict(_sv[2452], actif_ms=3000, occupe_ms=2300)}
+_oc = reseau.occupation(_sv, _sv2)
+ok(_oc["2452"]["canal"] == 9 and _oc["2452"]["occupe_pct"] == 90.0 and _oc["2412"]["occupe_pct"] == 10.0 and "2457" not in _oc,
+   "Wi-Fi : occupation du canal entre deux relevés (canal 9 occupé à 90 %)")
+_ro = reseau.resume_occupation([[_t0, _oc], [_t0 + 900, reseau.occupation(None, _sv)]], _t0 + 1000)
+ok(next(x for x in _ro if x["canal"] == 9)["occupe_max_pct"] == 90.0 and next(x for x in _ro if x["canal"] == 9)["occupe_moy_pct"] == 80.0,
+   "Wi-Fi : résumé de l'occupation par canal (moyenne, maximum)")
+ok(reseau.survey(None) == (None, "pas de puce Wi-Fi") and reseau.survey("wlan0", executer=lambda *a, **k: _ns(stdout="", stderr="command failed: Operation not supported (-95)"))[1].startswith("command failed"),
+   "Wi-Fi : puce qui ne donne pas l'occupation → raison affichée")
+_seaux = lambda lents, base=5.0, lent=60.0: [[_t0 + i * 600, 40, 40, 40 * (lent if i in lents else base), 0] for i in range(30)]
+_mes = {"rep": {"seaux": _seaux({3, 4, 5, 20})}, "a1": {"seaux": _seaux({10, 11, 12}, 30.0, 400.0)}, "a2": {"seaux": _seaux({10, 11, 12}, 8.0, 200.0)},
+        "tel": {"seaux": _seaux({10, 11, 12})}}
+_cib = {"rep": {"type": "repeteur", "nom": "BrosTrend"}, "a1": {"type": "appareil", "nom": "Hotte", "via": "rep"},
+        "a2": {"type": "appareil", "nom": "Lampe", "via": "rep"}, "tel": {"type": "appareil", "nom": "Tel", "via": "rep", "prive": True}}
+_enc = reseau.encombrement(_mes, _cib, _t0 + 30 * 600)
+ok(_enc["BrosTrend"]["liaison"]["part_lente_pct"] == round(100 * 4 / 30, 1) and _enc["BrosTrend"]["appareils"]["part_chargee_pct"] == 10.0
+   and _enc["BrosTrend"]["appareils"]["derniers"] == [_t0 + 6000, _t0 + 6600, _t0 + 7200],
+   "Wi-Fi : encombrement (liaison lente du répéteur, appareils ralentis ensemble, téléphones ignorés)")
+
+# trafic Zigbee
+_h0 = int(_t0 // 3600)
+_ezt = {"appareils": {"Prise bavarde": {"msg_h": {str(_h0 - 1): 2000, str(_h0): 1000}}, "Capteur": {"msg_h": {str(_h0): 10}},
+                      "Ancien": {"msg_h": {str(_h0 - 30): 99}}},
+        "msg_min": {str(_t0 // 60 - 60 + i): (1200 if i == 7 else 10) for i in range(60)}}
+_tz = zigbee.trafic(_ezt, _t0)
+ok(_tz["appareils"][0] == {"nom": "Prise bavarde", "messages_24h": 3000, "par_h": 1500, "pire_h": 2000} and len(_tz["appareils"]) == 2
+   and _tz["pire_min"] == 1200 and _tz["mesure_h"] == 1.0 and _tz["par_h"] == 1200 + 59 * 10,
+   "Zigbee : trafic par appareil et du réseau (pire minute)")
+_rz = zigbee.recommandations({"connecte": True, "appareils": [], "pont": {}, "resume": {"routeurs": 0, "terminaux": 0}, "trafic": _tz})
+ok(any("Prise bavarde" in r["texte"] for r in _rz) and any("minute" in r["texte"] for r in _rz),
+   "Zigbee : appareil trop bavard et pointe de trafic signalés")
+
+# carte sur le plan
+_plan = {"etages": [{"cle": "rez", "nom": "Rez", "vb": [0, 0, 1000, 600], "pieces": [
+            {"id": "salon", "nom": "Salon", "zone_ha": "salon", "poly": [[0, 0], [500, 0], [500, 400], [0, 400]]},
+            {"id": "cuisine", "nom": "Cuisine", "zone_ha": "cuisine", "poly": [[500, 0], [1000, 0], [1000, 400], [500, 400]]}]}],
+         "reperes": [{"role": "box", "piece": "salon"}, {"motif": "WA850RE", "piece": "cuisine"}, {"role": "coordinateur", "piece": "salon"}]}
+_rr = {"points_acces": [{"cle": "box", "nom": "Box", "role": "box", "stat": {"mesures": 100, "pertes_pct": 0}},
+                        {"cle": "ip:1", "nom": "TL-WA850RE", "role": "repeteur", "modele": "WA850RE", "stat": {"mesures": 100, "pertes_pct": 6}}],
+       "appareils": [{"cle": "ip:2", "nom": "Détecteur cuisine", "role": "appareil", "ha": True, "via": "ip:1", "rssi": -59, "stat": {"mesures": 50}},
+                     {"cle": "ip:3", "nom": "iPhone de X", "role": "appareil", "ha": True, "domaines": ["device_tracker"], "via": "box"},
+                     {"cle": "ip:4", "nom": "Inconnu", "role": "appareil", "via": "box"},
+                     {"cle": "ip:5", "nom": "Badge", "role": "appareil", "ha": True, "via": "box", "rssi": -85, "stat": {"mesures": 50}}]}
+_zz = {"coordinateur": "Coordinator", "pont": {"etat": "online", "canal": 11},
+       "appareils": [{"nom": "Lampe salon", "type": "Router", "parent": "Coordinator", "lqi_parent": 200, "lqi": 200},
+                     {"nom": "Fenêtre", "type": "EndDevice", "parent": "Lampe salon", "lqi_parent": 50, "dispo": "offline"},
+                     {"nom": "Prise cuisine", "type": "Router", "parent": "Coordinator", "lqi_parent": 90}],
+       "liens": {"Lampe salon": [["Coordinator", 200, "x"], ["Prise cuisine", 150, "y"]], "Prise cuisine": [["Lampe salon", 140, "y"]]}}
+_nd, _lk = carte.noeuds_et_liens(_rr, _zz, {"Détecteur cuisine": "cuisine", "Lampe salon": "salon", "Fenêtre": "zone_inconnue"})
+_noms = {n["nom"] for n in _nd}
+ok("iPhone de X" not in _noms and "Inconnu" not in _noms and {"Box", "TL-WA850RE", "Détecteur cuisine", "Badge", "Coordinateur Zigbee", "Fenêtre"} <= _noms,
+   "carte : téléphones et appareils inconnus jamais affichés")
+_lkd = {(l["de"], l["a"], l["type"]): l for l in _lk}
+ok(_lkd[("w:ip:2", "w:ip:1", "wifi")]["etat"] == "ok" and _lkd[("w:ip:5", "w:box", "wifi")]["etat"] == "bad" and _lkd[("w:ip:1", "w:box", "liaison")]["etat"] == "bad"
+   and _lkd[("z:Fenêtre", "z:Lampe salon", "parent")]["etat"] == "bad" and len([l for l in _lk if l["type"] == "maillage"]) == 1,
+   "carte : liaisons Wi-Fi (signal, répéteur → box), Zigbee (parent, LQI) et maillage sans doublon")
+carte.placer(_plan, _nd, {"w:ip:5": {"etage": "rez", "x": 900, "y": 350}, "z:Fenêtre": {"etage": "inexistant", "x": 1, "y": 1}})
+_pn = {n["nom"]: n for n in _nd}
+ok(_pn["Box"]["piece"] == "salon" and _pn["TL-WA850RE"]["piece"] == "cuisine" and _pn["Coordinateur Zigbee"]["piece"] == "salon"
+   and _pn["Détecteur cuisine"]["piece"] == "cuisine" and 500 < _pn["Détecteur cuisine"]["x"] < 1000
+   and (_pn["Badge"]["place"], _pn["Badge"]["x"]) == ("manuel", 900) and _pn["Fenêtre"]["place"] == "a_placer",
+   "carte : appareil dans la pièce de sa zone, box / répéteur / coordinateur à leur repère, position glissée gardée, sinon « à placer »")
+_dans = [n for n in _nd if n.get("piece") == "salon"]
+ok(len({(n["x"], n["y"]) for n in _dans}) == len(_dans), "carte : appareils d'une même pièce sans superposition")
+(_cfg12 / ".storage" / "core.area_registry").write_text(json.dumps({"data": {"areas": [{"id": "salon", "name": "Salon", "floor_id": "rdc"},
+    {"id": "garage", "name": "Garage"}]}}))
+(_cfg12 / ".storage" / "core.floor_registry").write_text(json.dumps({"data": {"floors": [{"floor_id": "rdc", "name": "Rez", "level": 0}]}}))
+_ph = carte.plan_de_ha(_cfg12)
+ok([e["cle"] for e in _ph["etages"]] == ["rdc", "sans"] and _ph["etages"][0]["pieces"][0]["zone_ha"] == "salon", "carte : sans plan dans le dépôt, grille des pièces de HA")
+_cr = carte.Carte()
+ok(_cr.enregistrer({"cle": "w:ip:5", "etage": "rez", "x": "12.4", "y": 30})["message"] == "Position enregistrée."
+   and json.loads((carte.DIR / "positions.json").read_text())["w:ip:5"] == {"etage": "rez", "x": 12, "y": 30}
+   and _cr.enregistrer({"cle": "w:ip:5", "x": "abc"})["message"] == "Position invalide."
+   and _cr.enregistrer({"cle": "w:ip:5", "retirer": True}) and "w:ip:5" not in _cr.positions,
+   "carte : positions glissées enregistrées, invalides refusées, retour à la pièce")
+
+# API de la charge et de la carte
+server.charge.CH.etat = _et
+(sync.REPO / "plan").mkdir(parents=True, exist_ok=True); (sync.REPO / "plan" / "maison.json").write_text(json.dumps(_plan))
+_srv4 = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+threading.Thread(target=_srv4.serve_forever, daemon=True).start()
+_b4 = f"http://127.0.0.1:{_srv4.server_address[1]}/"
+_gc = json.loads(_op.open(_b4 + "api/charge", timeout=10).read()); _gk = json.loads(_op.open(_b4 + "api/carte", timeout=10).read())
+_gp = json.loads(_op.open(urllib.request.Request(_b4 + "api/carte/positions", data=json.dumps({"cle": "z:x", "etage": "rez", "x": 1, "y": 2}).encode(),
+                                                 headers={"Content-Type": "application/json"}), timeout=10).read())
+_ga4 = json.loads(_op.open(_b4 + "api/apercu", timeout=10).read())
+_srv4.shutdown()
+ok(_gc["ok"] and _gc["pics"] and _gk["ok"] and _gk["plan"]["etages"][0]["cle"] == "rez" and "noeuds" in _gk and _gp["ok"]
+   and _ga4["charge"] and any(x["domaine"] == "charge" for x in _ga4["recommandations"]),
+   "interface : API de la charge du Pi, de la carte (plan du dépôt), positions et vue d'ensemble")
+html_ = (ROOT / "ha_maison_sync" / "app" / "index.html").read_text(encoding="utf-8")
+ok(all(t in html_ for t in ('data-tab="carte"', 'data-tab="charge"', "api/carte", "api/charge", "api/carte/positions")) and "'/api/" not in html_,
+   "interface : onglets Carte et Charge du Pi (chemins relatifs)")
+_y = yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())
+ok(_y["options"]["charge_diagnostic"] is True and _y["schema"]["charge_diagnostic"] == "bool?", "config : option charge_diagnostic")
 
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)

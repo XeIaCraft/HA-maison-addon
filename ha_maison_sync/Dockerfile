@@ -1,7 +1,7 @@
 ARG BUILD_FROM
 FROM ${BUILD_FROM}
 
-RUN apk add --no-cache git openssh-client python3 py3-yaml fping
+RUN apk add --no-cache git openssh-client python3 py3-yaml fping iw
 
 COPY run.sh /run.sh
 COPY app /app

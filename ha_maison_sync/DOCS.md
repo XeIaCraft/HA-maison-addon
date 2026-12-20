@@ -23,6 +23,7 @@
 | `reseau_test_debit_heures` | Test du débit internet toutes les N heures (au plus 25 Mo ou 15 s par test ; 0 = seulement sur demande) |
 | `zigbee_diagnostic` | Diagnostic Zigbee / MQTT (onglet Zigbee) : écoute du broker MQTT en lecture ; activé par défaut |
 | `fiabilite_diagnostic` | Fiabilité de tous les appareils d'après l'historique de HA (onglet Fiabilité) ; activé par défaut |
+| `charge_diagnostic` | Charge du Raspberry Pi, de HA et des add-ons, tension du secteur (onglet Charge du Pi) ; activé par défaut |
 
 ## Nettoyage
 Carte « Nettoyage » : détecte les helpers `input_boolean.maison_*` orphelins et les ressources Lovelace inutilisées (ex. apexcharts-card), puis les supprime après ta confirmation (cases à cocher). `card-mod` et `browser_mod` sont protégées. Les ressources retirées sont journalisées dans `/data/deleted_resources.json`. Ferme et rouvre l'application HA ensuite.
@@ -30,7 +31,7 @@ Carte « Nettoyage » : détecte les helpers `input_boolean.maison_*` orphelins 
 Les anciennes automatisations créées dans l'interface et remplacées par un package sont supprimées automatiquement à « Appliquer » (liste dans `cleanup.json` du dépôt ; sauvegarde dans `/data/deleted_automations.json`).
 
 ## Présentation
-En haut, un **bandeau d'état** toujours visible (Synchro, Internet, Wi-Fi, Zigbee, Fiabilité : pastille verte, orange ou rouge ; un appui ouvre l'onglet). La **vue d'ensemble** résume chaque sujet en une tuile et liste toutes les conclusions, les plus importantes d'abord. Les boutons « Envoyer » et « Appliquer » sont aussi sur la tuile Synchro ; le journal des actions est dans l'onglet Synchro. « Brancher », « Redémarrer » et le nettoyage sont dans l'onglet Outils.
+En haut, un **bandeau d'état** toujours visible (Synchro, Internet, Wi-Fi, Zigbee, Pi, Fiabilité : pastille verte, orange ou rouge ; un appui ouvre l'onglet). La **vue d'ensemble** résume chaque sujet en une tuile et liste toutes les conclusions, les plus importantes d'abord. Les boutons « Envoyer » et « Appliquer » sont aussi sur la tuile Synchro ; le journal des actions est dans l'onglet Synchro. « Brancher », « Redémarrer » et le nettoyage sont dans l'onglet Outils.
 
 ## Réseau
 Onglet « Wi-Fi » : l'application surveille la box, les répéteurs, les appareils et internet (un essai toutes les 15 s) et en tire des conclusions.
@@ -62,4 +63,10 @@ Il faut quelques heures d'écoute (et une carte) pour des conclusions solides ; 
 ## Fiabilité
 Onglet « Fiabilité » : l'application lit la base de l'historique de HA (`home-assistant_v2.db`, **lecture seule**) et compte, pour chaque appareil, les périodes « indisponible » des 7 derniers jours. Les redémarrages de HA sont écartés ; les appareils tombés en même temps (à moins d'une minute) sont regroupés : 3 appareils Wi-Fi ou plus ensemble = coupure du réseau, pas des appareils. Un appareil **chronique** (indisponible plus d'un quart du temps, ou plus de 30 coupures par jour) est tenu hors de ces regroupements : il tomberait « avec » n'importe qui et fabriquerait de fausses coupures générales ; l'onglet dit s'il décroche comme une horloge (cycle régulier). Chaque appareil indique aussi ses coupures des dernières 24 h et 6 h : un appareil réparé ne reste pas signalé sur ses 7 jours passés. Les téléphones ne sont pas analysés. Sans base SQLite (historique sur MariaDB), l'onglet l'indique.
 
-À « Envoyer », `exports/reseau/zigbee.json`, `fiabilite.json` et `rapport.md` sont joints (noms d'appareils seulement).
+## Charge du Pi
+Onglet « Charge du Pi » : processeur, mémoire, température, fréquence et alimentation du Raspberry Pi chaque minute (24 h gardées, 7 jours par heure) ; HA et chaque add-on toutes les 5 min (Supervisor). Un **pic** = plus de 3 min au-dessus de 90 % : l'onglet dit quels add-ons travaillaient. Une alimentation trop faible (sous-tension, capteur `rpi_power` de HA ou du noyau) est signalée : elle provoque des plantages et des déconnexions USB (clé Zigbee). Toutes les 3 h : entités qui écrivent le plus dans l'historique et **tension du secteur** (capteurs de tension de HA, ex. une prise Tapo) : sorties de la norme 207–253 V et chutes brutales, rapprochées des coupures d'appareils.
+
+## Carte
+Onglet « Carte » : le plan de la maison (fichier `plan/maison.json` du dépôt, appliqué par « Envoyer » / « Appliquer » ; sinon une grille des pièces de HA) avec chaque appareil dans la pièce de sa zone de HA. Wi-Fi : appareil → box / répéteur (pointillés, couleur = signal et pertes). Zigbee : appareil → son relais (trait plein, couleur = LQI) ; « Maillage entre relais » montre les voisins de chaque routeur. Un appareil sans zone (ou une zone hors du plan) va dans « À placer ». **✋ Déplacer** : glisse un appareil où il est vraiment (position gardée dans `/data/carte/positions.json`) ; glissé dans « À placer », il retourne dans sa pièce. Les téléphones ne sont jamais affichés.
+
+À « Envoyer », `exports/reseau/zigbee.json`, `fiabilite.json`, `charge.json` et `rapport.md` sont joints (noms d'appareils seulement).

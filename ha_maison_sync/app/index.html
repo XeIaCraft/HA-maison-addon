@@ -55,6 +55,22 @@
     .tiles{grid-template-columns:1fr 1fr;gap:10px}.tile{padding:12px;gap:4px}.tile .big{font-size:19px}.tile .sub{font-size:12px}
     .tile .more{display:none}.tile h2{font-size:11.5px;margin-bottom:4px}.tile button.small{padding:5px 9px;font-size:12px}}
   .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:14px}.kv b{font-weight:600}
+  :root{--zb:#d9822b}@media (prefers-color-scheme:dark){:root{--zb:#f0a531}}
+  .map svg{display:block;width:100%;height:auto;touch-action:none;user-select:none;-webkit-user-select:none}
+  #carteWrap.zoom svg{width:220%}
+  .map .room{fill:var(--soft)}.map .room.out{fill:none;stroke:var(--bd);stroke-width:3;stroke-dasharray:10 10}
+  .map .wall{stroke:var(--mut);stroke-width:7;stroke-linecap:round;fill:none;opacity:.5}.map .outer{fill:none;stroke:var(--fg);stroke-width:11;opacity:.55}
+  .map .door{stroke:var(--card);stroke-width:9}.map .stair{fill:none;stroke:var(--mut);stroke-width:2;opacity:.4}
+  .map .rname{fill:var(--mut);font-size:24px;font-weight:600;pointer-events:none}.map .fname{fill:var(--fg);font-size:30px;font-weight:700}
+  .map .lk{fill:none;stroke-width:5;opacity:.8;stroke-linecap:round}.map .lk.wifi,.map .lk.liaison{stroke-dasharray:12 9}.map .lk.maillage{stroke-width:3;opacity:.4}
+  .map .s-ok{stroke:var(--ok)}.map .s-meh{stroke:var(--warn)}.map .s-bad{stroke:var(--ko)}.map .s-off,.map .s-inconnu,.map .s-veille{stroke:var(--mut)}
+  .map .nd{cursor:pointer}.map .nd .f{stroke-width:5}.map .nd.wifi .f{stroke:var(--acc)}.map .nd.zigbee .f{stroke:var(--zb)}
+  .map .f-ok{fill:var(--ok)}.map .f-meh{fill:var(--warn)}.map .f-bad{fill:var(--ko)}.map .f-off,.map .f-inconnu,.map .f-veille{fill:var(--mut)}
+  .map .nd.sel .f{stroke:var(--fg);stroke-width:8}.map .nname{fill:var(--fg);font-size:19px;paint-order:stroke;stroke:var(--card);stroke-width:5px;pointer-events:none}
+  .map .tray{fill:none;stroke:var(--bd);stroke-width:3;stroke-dasharray:8 8}.map .dim{opacity:.15}
+  .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--mut);margin-top:8px}.legend i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:4px;vertical-align:-1px}
+  .spark{width:100%;height:120px;display:block}.spark .g{stroke:var(--bd);stroke-width:1}.spark .c{fill:none;stroke:var(--acc);stroke-width:2}.spark .t{fill:none;stroke:var(--zb);stroke-width:1.5;stroke-dasharray:4 3}
+  .spark text{fill:var(--mut);font-size:10px}
 </style>
 </head>
 <body>
@@ -63,8 +79,10 @@
   <nav class="tabs" id="tabs">
     <button data-tab="apercu" class="on">Vue d'ensemble</button>
     <button data-tab="synchro">Synchro</button>
+    <button data-tab="carte">Carte</button>
     <button data-tab="wifi">Wi-Fi</button>
     <button data-tab="zigbee">Zigbee</button>
+    <button data-tab="charge">Charge du Pi</button>
     <button data-tab="fiab">Fiabilité</button>
     <button data-tab="outils">Outils</button>
   </nav>
@@ -78,6 +96,7 @@
     <div class="card tile" data-go="wifi" id="tNet"><h2><span class="dot"></span>Internet</h2><div class="mut">Chargement…</div></div>
     <div class="card tile" data-go="wifi" id="tWifi"><h2><span class="dot"></span>Wi-Fi</h2><div class="mut">Chargement…</div></div>
     <div class="card tile" data-go="zigbee" id="tZb"><h2><span class="dot"></span>Zigbee</h2><div class="mut">Chargement…</div></div>
+    <div class="card tile" data-go="charge" id="tPi"><h2><span class="dot"></span>Charge du Pi</h2><div class="mut">Chargement…</div></div>
     <div class="card tile" data-go="fiab" id="tFiab"><h2><span class="dot"></span>Fiabilité</h2><div class="mut">Chargement…</div></div>
   </div>
   <div class="card"><h2>Conclusions <span class="mut small" id="apRecN"></span></h2><div id="apRec" class="mut">Chargement…</div></div>
@@ -111,6 +130,28 @@
   <div class="card"><h2>Journal</h2><div id="out" class="mut">Aucune action pour l'instant.</div></div>
 </section>
 
+<!-- ───── Carte ───── -->
+<section class="tab" id="t-carte">
+  <div class="card">
+    <div class="row">
+      <label class="pill"><input type="checkbox" id="cWifi" checked> 📶 Wi-Fi</label>
+      <label class="pill"><input type="checkbox" id="cZb" checked> 🐝 Zigbee</label>
+      <label class="pill"><input type="checkbox" id="cMesh"> Maillage entre relais</label>
+      <label class="pill"><input type="checkbox" id="cNoms"> Noms</label>
+      <label class="pill"><input type="checkbox" id="cDep"> ✋ Déplacer</label>
+      <button class="sec small" id="bZoom">🔍 Agrandir</button>
+      <span id="carteHead" class="mut small"></span>
+    </div>
+    <div class="legend"><span><i style="background:var(--ok)"></i>bon</span><span><i style="background:var(--warn)"></i>moyen</span><span><i style="background:var(--ko)"></i>mauvais</span>
+      <span><i style="background:var(--mut)"></i>hors ligne / inconnu</span><span>■ box · ◆ répéteur · ⬢ coordinateur Zigbee · ● appareil (gros = relais Zigbee)</span>
+      <span>contour <b style="color:var(--acc)">bleu</b> = Wi-Fi, <b style="color:var(--zb)">orange</b> = Zigbee · pointillés = Wi-Fi, trait plein = Zigbee</span></div>
+    <div class="mut small" style="margin-top:6px">Chaque appareil est posé dans la pièce de sa zone de HA ; un trait le relie à sa box / son répéteur (Wi-Fi) ou à son relais Zigbee (couleur = qualité de la liaison).
+      Touche un appareil pour le détail. « Déplacer » : glisse-le à sa vraie place (gardé), ou dans le cadre « À placer » pour le remettre dans sa pièce.</div>
+  </div>
+  <div class="card" style="padding:8px"><div id="carteWrap" class="map" style="overflow:auto"><div id="carteSvg" class="mut" style="padding:8px">Chargement…</div></div></div>
+  <div class="card" id="carteInfo"><h2>Détail</h2><div class="mut">Touche un appareil sur la carte.</div></div>
+</section>
+
 <!-- ───── Wi-Fi ───── -->
 <section class="tab" id="t-wifi">
   <div class="card">
@@ -137,6 +178,16 @@
       La carte (qui relaie qui) est relue chaque nuit vers 3 h, ou sur demande (1 à 3 min).</div>
   </div>
   <div id="zbBody" class="mut">Chargement…</div>
+</section>
+
+<!-- ───── Charge du Pi ───── -->
+<section class="tab" id="t-charge">
+  <div class="card">
+    <div class="row"><span id="chHead" class="mut small"></span></div>
+    <div class="mut small" style="margin-top:8px">Processeur, mémoire, température et alimentation du Raspberry Pi chaque minute ; HA et chaque add-on toutes les 5 min ;
+      toutes les 3 h, les entités qui écrivent le plus dans l'historique et la tension du secteur (prises qui la mesurent), rapprochées des coupures des appareils.</div>
+  </div>
+  <div id="chBody" class="mut">Chargement…</div>
 </section>
 
 <!-- ───── Fiabilité ───── -->
@@ -182,7 +233,7 @@ const pct = v => v == null ? '—' : num(v) + ' %';
 const dur = s => { s = Math.round(s || 0); return s >= 86400 ? Math.floor(s/86400)+' j '+Math.floor(s%86400/3600)+' h' : s >= 3600 ? Math.floor(s/3600)+' h '+String(Math.floor(s%3600/60)).padStart(2,'0') : s >= 60 ? Math.floor(s/60)+' min' : s+' s'; };
 const tbl = (head, rows) => '<div class="tbl"><table><thead><tr>' + head.map(h => '<th>'+h+'</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
 const NIV = {important:'🔴', conseil:'🟠', info:'ℹ️'};
-const DOM = {wifi:'Wi-Fi', zigbee:'Zigbee', fiabilite:'Fiabilité'};
+const DOM = {wifi:'Wi-Fi', zigbee:'Zigbee', fiabilite:'Fiabilité', charge:'Pi'};
 const recList = (rec, tag) => rec.length ? '<ul class="rec">' + rec.map(x => '<li><span>'+(NIV[x.niveau]||'•')+'</span>'+(tag ? '<span class="tag">'+esc(DOM[x.domaine]||x.domaine||'')+'</span>' : '')+'<span>'+esc(x.texte)+'</span></li>').join('') + '</ul>' : '<div class="ok">✅ Rien à signaler.</div>';
 
 async function api(path, body){
@@ -295,8 +346,8 @@ $('#bRefresh').onclick  = () => refresh();
 const chipState = {};
 function chip(id, nom, lvl, txt){
   chipState[id] = {nom, lvl, txt};
-  const go = {sync:'synchro', net:'wifi', wifi:'wifi', zb:'zigbee', fiab:'fiab'};
-  $('#chips').innerHTML = ['sync','net','wifi','zb','fiab'].filter(k => chipState[k]).map(k => '<button class="chip" data-go2="'+go[k]+'"><span class="dot '+chipState[k].lvl+'"></span>'
+  const go = {sync:'synchro', net:'wifi', wifi:'wifi', zb:'zigbee', pi:'charge', fiab:'fiab'};
+  $('#chips').innerHTML = ['sync','net','wifi','zb','pi','fiab'].filter(k => chipState[k]).map(k => '<button class="chip" data-go2="'+go[k]+'"><span class="dot '+chipState[k].lvl+'"></span>'
     + esc(chipState[k].nom) + (chipState[k].txt ? ' <span class="mut">'+esc(chipState[k].txt)+'</span>' : '') + '</button>').join('');
   document.querySelectorAll('[data-go2]').forEach(b => b.onclick = () => show(b.dataset.go2));
 }
@@ -335,6 +386,18 @@ async function apLoad(){
         + ((rs.lqi_faible||[]).length ? '<div class="sub">Liaison faible : '+rs.lqi_faible.length+'</div>' : ''));
       chip('zb', 'Zigbee', lz, rs.total ? (rs.en_ligne||0)+'/'+rs.total : '');
     } else setTile('#tZb', 'Zigbee', '', '<div class="sub">Diagnostic Zigbee désactivé.</div>');
+    const c = r.charge;
+    if(c){
+      const pi = c.pi || {}, cp = pi.cpu || {}, m = pi.memoire || {}, t = pi.temperature || {}, al = pi.alimentation || {};
+      const sous = al.sous_tension || al.etat_ha === 'on';
+      const lc = !c.echantillons ? '' : (sous || (cp.minutes_90||0) >= 30 || (t.max_24h||0) >= 80) ? 'ko' : (c.pics || (cp.moy_24h||0) >= 60 || (t.max_24h||0) >= 75) ? 'warn' : 'ok';
+      setTile('#tPi', 'Charge du Pi', lc, !c.echantillons ? '<div class="sub">Premières mesures dans une minute…</div>'
+        : '<div class="big">'+pct(cp.actuel)+'</div><div class="sub">processeur · moyenne 24 h '+pct(cp.moy_24h)+' · pointe '+pct(cp.max_24h)+'</div>'
+        + '<div class="sub">Mémoire libre '+num(m.dispo_mo)+' / '+num(m.total_mo)+' Mo · '+(t.actuelle != null ? num(t.actuelle)+' °C' : '—')+'</div>'
+        + (sous ? '<div class="sub ko">Alimentation insuffisante</div>' : '')
+        + ((c.gros||[]).length ? '<div class="sub">Le plus gourmand : '+esc(c.gros[0].nom)+(c.gros[0].part_pct != null ? ' ('+c.gros[0].part_pct+' %)' : '')+'</div>' : ''));
+      chip('pi', 'Pi', lc, cp.actuel != null ? pct(cp.actuel) : '');
+    } else setTile('#tPi', 'Charge du Pi', '', '<div class="sub">Mesure de la charge désactivée.</div>');
     const f = r.fiabilite;
     if(f){
       const rs = f.resume;
@@ -450,6 +513,16 @@ function netTop(r){
      + (maison.length ? '<div style="margin-top:8px" class="small mut">Points d\'accès de la maison captés par le Pi (indique qui émet quoi si « ? ») :</div>' + tbl(['BSSID', 'Bande', 'Canal', 'Signal', 'Émis par'], maison) : '')
      + (vois.length ? '<details><summary>Réseaux des voisins par canal</summary>' + tbl(['Bande', 'Canal', 'Réseaux', 'Le plus fort', 'Fabricants'], vois) + '</details>' : '')
      + ((r.changements_canal || []).length ? '<div style="margin-top:8px">Changements de canal : ' + r.changements_canal.map(c => hhmm(c[0])+' '+c[2]+'→'+c[3]).join(', ') + '</div>' : ''));
+  const sat = r.saturation || {};
+  if(Object.keys(sat).length){
+    const oc = (sat.occupation || []).map(o => '<tr><td>'+esc(o.bande)+'</td><td>'+esc(o.canal)+'</td><td>'+pct(o.occupe_moy_pct)+'</td><td>'+pct(o.occupe_max_pct)+'</td><td>'+o.pire_heure+' h ('+pct(o.pire_heure_pct)+')</td><td>'+(o.bruit_dbm != null ? o.bruit_dbm+' dBm' : '—')+'</td></tr>');
+    const la = Object.entries(sat.latence || {}).map(([ap, x]) => { const li = x.liaison || {}, cl = x.appareils || {};
+      return '<tr><td><b>'+esc(ap)+'</b></td><td>'+(li.latence_mediane_ms != null ? num(li.latence_mediane_ms)+' ms · lente '+pct(li.part_lente_pct)+' · pire vers '+li.pire_heure+' h' : '—')+'</td><td>'
+        + (cl.part_chargee_pct != null ? pct(cl.part_chargee_pct)+((cl.heures||[]).length ? ' <span class="mut small">(vers '+cl.heures.map(h => h[0]+' h').join(', ')+')</span>' : '') : '—')+'</td><td>'+((sat.clients||{})[ap] ?? '—')+'</td></tr>'; });
+    h += card('Saturation du Wi-Fi', '<div class="mut small">Occupation de l\'air mesurée par la puce Wi-Fi du Pi (si elle le permet) et temps de réponse : un répéteur qui ralentit, ou ses appareils qui ralentissent tous ensemble, signalent un Wi-Fi saturé.</div>'
+      + (oc.length ? tbl(['Bande', 'Canal', 'Occupé (moy.)', 'Max', 'Pire heure', 'Bruit'], oc) : '<div class="mut" style="margin-top:6px">Occupation des canaux : '+esc(sat.occupation_erreur || 'pas encore de relevé (toutes les 15 min)')+'</div>')
+      + (la.length ? tbl(['Point d\'accès', 'Liaison vers la box', 'Appareils ralentis ensemble', 'Appareils'], la) : '<div class="mut" style="margin-top:6px">Temps de réponse : il faut 2 h de mesures.</div>'));
+  }
   const d = (r.debit || []).slice(-8).reverse();
   const tx = r.par_point_d_acces || {}, txRows = [];
   Object.entries(tx.appareils || {}).sort().forEach(([n, par]) => Object.entries(par).sort().forEach(([ap, x]) => txRows.push([n, ap, x])));
@@ -520,6 +593,12 @@ async function zbLoad(){
     + '<span class="mut">7 derniers jours</span><span>'+(p.pannes_7j||0)+' arrêt(s) du pont · '+(p.erreurs_adaptateur_7j||0)+' erreur(s) de l\'adaptateur</span>'
     + '<span class="mut">Broker MQTT</span><span>'+esc(b.version || '?')+' · '+esc(b['clients/connected'] || '?')+' clients · '+(b.redemarrages_7j||0)+' redémarrage(s) 7 j</span></div>');
   h += card('Conclusions', '<div class="scroll">' + recList(r.recommandations || []) + '</div>');
+  const tr = r.trafic || {};
+  if(tr.mesure_h){
+    h += card('Trafic Zigbee', '<div class="kv"><span class="mut">Moyenne</span><span><b>'+num(tr.par_h)+'</b> messages / heure ('+num(tr.mesure_h)+' h mesurées)</span>'
+      + '<span class="mut">Pire minute</span><span>'+num(tr.pire_min)+' messages ('+hhmm(tr.pire_min_t)+') · pire heure '+num(tr.pire_h)+'</span></div>'
+      + tbl(['Appareil', 'Messages / h', 'Pire heure', '24 h'], (tr.appareils || []).map(x => '<tr class="'+(x.par_h >= 360 ? 'meh' : '')+'"><td>'+esc(x.nom)+'</td><td>'+num(x.par_h)+'</td><td>'+num(x.pire_h)+'</td><td>'+num(x.messages_24h)+'</td></tr>')));
+  }
   const apps = (r.appareils || []).slice().sort((a, b) => (a.dispo === 'offline' ? 0 : 1) - (b.dispo === 'offline' ? 0 : 1) || (b.coupures_7j - a.coupures_7j) || (b.echecs_7j - a.echecs_7j) || ((a.lqi_moy_24h ?? 999) - (b.lqi_moy_24h ?? 999)));
   const lq = a => { const v = a.lqi_moy_24h ?? a.lqi; if(v == null) return '—'; const s = a.type === 'Router' ? 80 : 60; return '<span class="'+(v < s ? 'warn' : '')+'">'+v+'</span>'+(a.lqi_min_7j != null ? ' <span class="mut small">min '+a.lqi_min_7j+'</span>' : ''); };
   const rows = apps.map(a => '<tr class="'+(a.dispo === 'offline' ? 'bad' : (a.coupures_7j >= 3 || a.echecs_7j >= 5) ? 'meh' : '')+'"><td><b>'+esc(a.nom)+'</b><div class="mut small">'+esc([a.fabricant, a.modele].filter(Boolean).join(' · '))+'</div></td>'
@@ -569,6 +648,179 @@ async function fbLoad(){
 $('#bFiab').onclick = async () => { const r = await api('api/fiabilite/calculer', {}); $('#fbHead').insertAdjacentHTML('afterbegin', '<span class="pill">'+esc(r.message || r.error || '')+'</span>'); setTimeout(fbLoad, 1500); };
 loaders.fiab = () => fbLoad();
 loaders.synchro = () => refresh(false);
+
+// ───── Charge du Pi ─────
+let chTimer = null;
+function spark(courbe){
+  if(!courbe || courbe.length < 3) return '<div class="mut small">Courbe : il faut quelques minutes de mesures.</div>';
+  const W = 600, H = 120, t0 = courbe[0][0], t1 = courbe[courbe.length-1][0], dx = Math.max(1, t1 - t0);
+  const X = t => (W * (t - t0) / dx).toFixed(1), Yc = v => (H - 14 - (H - 24) * Math.min(100, v) / 100).toFixed(1), Yt = v => (H - 14 - (H - 24) * Math.max(0, Math.min(60, v - 30)) / 60).toFixed(1);
+  const c = courbe.filter(p => p[1] != null).map(p => X(p[0])+','+Yc(p[1])).join(' ');
+  const tp = courbe.filter(p => p[2] != null).map(p => X(p[0])+','+Yt(p[2])).join(' ');
+  let g = [25, 50, 75, 100].map(v => '<line class="g" x1="0" x2="'+W+'" y1="'+Yc(v)+'" y2="'+Yc(v)+'"/><text x="2" y="'+(Yc(v) - 2)+'">'+v+' %</text>').join('');
+  for(let t = Math.ceil(t0 / 21600) * 21600; t < t1; t += 21600) g += '<text x="'+X(t)+'" y="'+(H - 2)+'" text-anchor="middle">'+new Date(t*1000).getHours()+' h</text>';
+  return '<svg class="spark" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'+g+'<polyline class="c" points="'+c+'"/>'+(tp ? '<polyline class="t" points="'+tp+'"/>' : '')+'</svg>'
+    + '<div class="legend"><span style="color:var(--acc)">— processeur (%)</span><span style="color:var(--zb)">- - température (30 à 90 °C)</span></div>';
+}
+async function chLoad(){
+  clearTimeout(chTimer);
+  let r;
+  try { r = await api('api/charge'); } catch(e){ $('#chBody').innerHTML = '<div class="card ko">❌ '+esc(e.message)+'</div>'; return; }
+  if(!r.ok){ $('#chBody').innerHTML = '<div class="card ko">❌ '+esc(r.error)+'</div>'; return; }
+  if(r.desactive){ $('#chBody').innerHTML = '<div class="card">Mesure désactivée (option <code>charge_diagnostic</code> de l\'add-on).</div>'; return; }
+  const pi = r.pi || {}, cp = pi.cpu || {}, m = pi.memoire || {}, t = pi.temperature || {}, f = pi.frequence || {}, al = pi.alimentation || {}, b = r.base || {};
+  $('#chHead').innerHTML = '<span class="pill">'+(pi.coeurs || '?')+' cœurs</span><span class="pill">'+num(r.echantillons_24h)+' mesures sur 24 h</span>'
+    + (r.travail ? '<span class="pill warn">⏳ lecture de l\'historique…</span>' : '') + (b.t ? '<span class="pill">Historique lu : '+hhmm(b.t)+'</span>' : '')
+    + (r.erreur ? '<span class="pill ko">'+esc(r.erreur)+'</span>' : '') + (r.conteneurs_erreur ? '<span class="pill warn">Add-ons : '+esc(r.conteneurs_erreur)+'</span>' : '');
+  const card = (titre, html) => '<div class="card" style="margin-top:14px"><h2>'+titre+'</h2>'+html+'</div>';
+  const sous = al.sous_tension || al.etat_ha === 'on';
+  let h = '<div class="tiles">'
+    + '<div class="card tile"><h2><span class="dot '+((cp.minutes_90||0) >= 30 ? 'ko' : (cp.moy_24h||0) >= 60 || (r.pics||[]).length ? 'warn' : 'ok')+'"></span>Processeur</h2><div class="big">'+pct(cp.actuel)+'</div>'
+    + '<div class="sub">24 h : moyenne '+pct(cp.moy_24h)+' · 95 % du temps sous '+pct(cp.p95_24h)+' · pointe '+pct(cp.max_24h)+'</div><div class="sub">'+(cp.minutes_90||0)+' min au-dessus de 90 % · charge '+esc((pi.charge || []).join(' / ') || '—')+'</div></div>'
+    + '<div class="card tile"><h2><span class="dot '+(m.dispo_min_24h_mo != null && m.total_mo && m.dispo_min_24h_mo < 0.1 * m.total_mo ? 'ko' : 'ok')+'"></span>Mémoire</h2><div class="big">'+num(m.dispo_mo)+' Mo</div>'
+    + '<div class="sub">libres sur '+num(m.total_mo)+' Mo · au plus bas '+num(m.dispo_min_24h_mo)+' Mo</div><div class="sub">échange '+num(m.swap_utilise_mo)+' / '+num(m.swap_mo)+' Mo · attente disque '+pct(pi.iowait_moy_24h)+'</div></div>'
+    + '<div class="card tile"><h2><span class="dot '+((t.max_24h||0) >= 80 ? 'ko' : (t.max_24h||0) >= 75 ? 'warn' : 'ok')+'"></span>Température</h2><div class="big">'+(t.actuelle != null ? num(t.actuelle)+' °C' : '—')+'</div>'
+    + '<div class="sub">max 24 h '+(t.max_24h != null ? num(t.max_24h)+' °C' : '—')+' · fréquence '+num(f.actuelle)+' / '+num(f.max)+' MHz</div>'+(pi.ventilateur_tr_min != null ? '<div class="sub">ventilateur '+num(pi.ventilateur_tr_min)+' tr/min</div>' : '')+'</div>'
+    + '<div class="card tile"><h2><span class="dot '+(sous || (al.episodes_7j||[]).length ? 'ko' : 'ok')+'"></span>Alimentation</h2><div class="big">'+(sous ? 'Insuffisante' : 'Correcte')+'</div>'
+    + '<div class="sub">sous-tensions en 7 jours : '+(al.episodes_7j||[]).length+'</div>'+(pi.disque ? '<div class="sub">disque '+num(pi.disque.utilise_go)+' / '+num(pi.disque.total_go)+' Go</div>' : '')+'</div></div>';
+  h += card('Processeur et température (24 h)', spark(r.courbe));
+  h += card('Conclusions', '<div class="scroll">' + recList(r.recommandations || []) + '</div>');
+  const ct = (r.conteneurs || []).map(x => '<tr><td><b>'+esc(x.nom)+'</b></td><td>'+pct(x.cpu_moy)+'</td><td>'+pct(x.cpu_max)+'</td><td>'+(x.part_pct != null ? x.part_pct+' %' : '—')+'</td><td>'+num(x.mem_mo)+' <span class="mut small">(max '+num(x.mem_max_mo)+')</span></td></tr>');
+  h += card('Home Assistant et add-ons (24 h)', ct.length ? '<div class="mut small">Processeur : 100 % = un cœur entier ('+(pi.coeurs || 4)+' cœurs = '+((pi.coeurs || 4) * 100)+' %).</div>' + tbl(['Conteneur', 'Processeur moy.', 'Max', 'Part de la charge', 'Mémoire (Mo)'], ct) : '<div class="mut">Premières mesures dans 5 min'+(r.conteneurs_erreur ? ' ('+esc(r.conteneurs_erreur)+')' : '')+'.</div>');
+  const pk = (r.pics || []).slice().reverse();
+  h += card('Pics du processeur ('+pk.length+')', pk.length ? '<ul class="rec">'+pk.map(p => '<li><span>🔥</span><span><b>'+hhmm(p.debut)+'</b> · '+dur(p.fin - p.debut)+' · max '+pct(p.cpu_max)+' <span class="mut">('+esc((p.conteneurs || []).join(', '))+')</span></span></li>').join('')+'</ul>' : '<div class="ok">✅ Aucun pic de plus de 3 min au-dessus de 90 % en 24 h.</div>');
+  const bv = (b.bavardes || []).map(x => '<tr class="'+(x.par_h >= 720 ? 'meh' : '')+'"><td><code>'+esc(x.entite)+'</code></td><td>'+num(x.par_h)+'</td></tr>');
+  const tn = Object.entries(b.tension || {}).map(([n, x]) => '<li><span>⚡</span><span><b>'+esc(n)+'</b> : médiane '+num(x.mediane)+' V, de '+num(x.min)+' à '+num(x.max)+' V (7 j) · hors norme '+(x.hors_norme || []).length+' fois · chutes brutales '+(x.chutes || []).length
+    + ((x.chutes || []).length ? ' <span class="mut">(dernière '+hhmm(x.chutes[x.chutes.length-1][0])+' : '+num(x.chutes[x.chutes.length-1][1])+' V)</span>' : '')+'</span></li>');
+  h += card('Historique de HA et courant', b.t ? '<div class="kv"><span class="mut">Base</span><span>'+num(b.taille_mo)+' Mo · '+num(b.total_24h)+' états écrits en 24 h</span></div>'
+    + (tn.length ? '<ul class="rec" style="margin-top:6px">'+tn.join('')+'</ul>' : '<div class="mut" style="margin-top:6px">Aucun capteur de tension du secteur trouvé.</div>')
+    + (bv.length ? '<details><summary>Entités qui écrivent le plus (24 h)</summary>'+tbl(['Entité', 'Écritures / h'], bv)+'</details>' : '')
+    : '<div class="mut">Lecture de l\'historique 5 min après le démarrage, puis toutes les 3 h.</div>');
+  $('#chBody').className = ''; $('#chBody').innerHTML = h;
+  if(tab === 'charge') chTimer = setTimeout(chLoad, 60000);
+}
+loaders.charge = () => chLoad();
+
+// ───── Carte ─────
+let crData = null, crTimer = null, crSel = null, crGlisse = null, crGeo = null;
+const R_NOEUD = {box: 26, repeteur: 26, coordinateur: 26, routeur: 17, wifi: 17, zigbee: 12};
+function crForme(n, x, y){
+  const r = R_NOEUD[n.type] || 14, cl = 'f f-'+n.etat;
+  if(n.type === 'box') return '<rect class="'+cl+'" x="'+(x-r)+'" y="'+(y-r)+'" width="'+2*r+'" height="'+2*r+'" rx="6"/>';
+  if(n.type === 'repeteur') return '<path class="'+cl+'" d="M'+x+' '+(y-r*1.25)+'L'+(x+r*1.25)+' '+y+'L'+x+' '+(y+r*1.25)+'L'+(x-r*1.25)+' '+y+'Z"/>';
+  if(n.type === 'coordinateur'){ let d = ''; for(let i = 0; i < 6; i++){ const a = Math.PI/3*i + Math.PI/6; d += (i ? 'L' : 'M')+(x + r*1.15*Math.cos(a)).toFixed(1)+' '+(y + r*1.15*Math.sin(a)).toFixed(1); } return '<path class="'+cl+'" d="'+d+'Z"/>'; }
+  return '<circle class="'+cl+'" cx="'+x+'" cy="'+y+'" r="'+r+'"/>';
+}
+function crRendu(){
+  const d = crData; if(!d) return;
+  const plan = d.plan, montrer = {wifi: $('#cWifi').checked, zigbee: $('#cZb').checked}, mesh = $('#cMesh').checked, noms = $('#cNoms').checked;
+  const EC = 70, HT = 46;
+  const W = Math.max(...plan.etages.map(e => e.vb[2]), 600);
+  const aPlacer = d.noeuds.filter(n => n.place === 'a_placer' && montrer[n.reseau]);
+  const parLigne = Math.max(1, Math.floor((W - 40) / 120)), hTray = aPlacer.length ? 70 + Math.ceil(aPlacer.length / parLigne) * 90 : 80;
+  const yTray = 0; let y = hTray + 10; const geo = {_tray: {y0: 0, y1: hTray}};
+  plan.etages.forEach(e => { const [vx, vy, vw, vh] = e.vb; geo[e.cle] = {dx: -vx, dy: y + HT - vy, y0: y, y1: y + HT + vh, nom: e.nom}; y += HT + vh + EC; });
+  crGeo = geo;
+  const pos = {};
+  aPlacer.forEach((n, i) => pos[n.cle] = [40 + 60 + (i % parLigne) * 120, yTray + 80 + Math.floor(i / parLigne) * 90]);
+  d.noeuds.forEach(n => { if(n.place !== 'a_placer' && geo[n.etage]) pos[n.cle] = [n.x + geo[n.etage].dx, n.y + geo[n.etage].dy]; });
+  const P = pts => pts.map(p => p[0]+','+p[1]).join(' ');
+  let s = '';
+  plan.etages.forEach(e => {
+    const g = geo[e.cle];
+    s += '<g transform="translate('+g.dx+','+g.dy+')">';
+    s += '<text class="fname" x="'+(e.vb[0] + 10)+'" y="'+(e.vb[1] - 12)+'">'+esc(e.nom)+'</text>';
+    (e.pieces || []).forEach(p => { s += '<polygon class="room'+(p.dehors ? ' out' : '')+'" points="'+P(p.poly)+'"/>'; });
+    if(e.escalier) s += '<polygon class="stair" points="'+P(e.escalier)+'"/>';
+    (e.murs || []).forEach(m => { s += '<polyline class="wall" points="'+P(m)+'"/>'; });
+    if(e.contour) s += '<polygon class="outer" points="'+P(e.contour)+'"/>';
+    (e.portes || []).forEach(m => { s += '<polyline class="door" points="'+P(m)+'"/>'; });
+    (e.pieces || []).forEach(p => { const xs = p.poly.map(q => q[0]), ys = p.poly.map(q => q[1]);
+      const [lx, ly] = p.lab || [(Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys) + 30];
+      s += '<text class="rname" x="'+lx+'" y="'+(p.lab ? ly : ly)+'" text-anchor="middle">'+esc(p.nom)+'</text>'; });
+    s += '</g>';
+  });
+  s = '<rect class="tray" x="10" y="'+(yTray + 10)+'" width="'+(W - 20)+'" height="'+(hTray - 20)+'" rx="14"/><text class="fname" x="30" y="'+(yTray + 48)+'" style="font-size:24px">À placer'+(aPlacer.length ? ' ('+aPlacer.length+') : glisse-les à leur place avec « Déplacer »' : ' — glisse ici un appareil pour le remettre dans sa pièce')+'</text>' + s;
+  const vis = n => montrer[n.reseau];
+  const parCle = Object.fromEntries(d.noeuds.map(n => [n.cle, n]));
+  d.liens.forEach(l => {
+    const a = parCle[l.de], b = parCle[l.a];
+    if(!a || !b || !vis(a) || !vis(b) || !pos[l.de] || !pos[l.a] || (l.type === 'maillage' && !mesh)) return;
+    const dim = crSel && l.de !== crSel && l.a !== crSel ? ' dim' : '';
+    s += '<line class="lk '+l.type+' s-'+l.etat+dim+'" x1="'+pos[l.de][0]+'" y1="'+pos[l.de][1]+'" x2="'+pos[l.a][0]+'" y2="'+pos[l.a][1]+'"><title>'+esc(a.nom+' → '+b.nom+(l.texte ? ' : '+l.texte : ''))+'</title></line>';
+  });
+  const ordre = {zigbee: 0, routeur: 1, wifi: 2, coordinateur: 3, repeteur: 4, box: 5};
+  d.noeuds.filter(n => vis(n) && pos[n.cle]).sort((a, b) => (ordre[a.type] ?? 0) - (ordre[b.type] ?? 0)).forEach(n => {
+    const [x, y] = pos[n.cle];
+    const voisin = crSel && (n.cle === crSel || d.liens.some(l => (l.de === crSel && l.a === n.cle) || (l.a === crSel && l.de === n.cle)));
+    s += '<g class="nd '+n.reseau+(n.cle === crSel ? ' sel' : '')+(crSel && !voisin ? ' dim' : '')+'" data-k="'+escA(n.cle)+'">'+crForme(n, x, y)
+      + '<title>'+esc(n.nom)+'</title>' + (noms || n.cle === crSel || n.place === 'a_placer' ? '<text class="nname" x="'+x+'" y="'+(y + (R_NOEUD[n.type] || 14) + 20)+'" text-anchor="middle">'+esc(n.nom.length > 22 ? n.nom.slice(0, 21)+'…' : n.nom)+'</text>' : '') + '</g>';
+  });
+  const H = y - EC + 20;
+  $('#carteSvg').className = ''; $('#carteSvg').innerHTML = '<svg id="crSvg" viewBox="0 0 '+W+' '+H+'">'+s+'</svg>';
+  const svg = $('#crSvg');
+  const pt = ev => { const p = svg.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY; return p.matrixTransform(svg.getScreenCTM().inverse()); };
+  svg.querySelectorAll('.nd').forEach(g => {
+    g.addEventListener('pointerdown', ev => {
+      const k = g.dataset.k;
+      if($('#cDep').checked){ ev.preventDefault(); g.setPointerCapture(ev.pointerId); crGlisse = {k, g, p0: pt(ev), bouge: false}; }
+      else { crSel = crSel === k ? null : k; crInfo(); crRendu(); }
+    });
+    g.addEventListener('pointermove', ev => {
+      if(!crGlisse || crGlisse.k !== g.dataset.k) return;
+      const p = pt(ev), dx = p.x - crGlisse.p0.x, dy = p.y - crGlisse.p0.y;
+      if(Math.abs(dx) + Math.abs(dy) > 4) crGlisse.bouge = true;
+      g.setAttribute('transform', 'translate('+dx+','+dy+')');
+    });
+    g.addEventListener('pointerup', async ev => {
+      if(!crGlisse || crGlisse.k !== g.dataset.k) return;
+      const gl = crGlisse; crGlisse = null;
+      if(!gl.bouge){ crSel = crSel === gl.k ? null : gl.k; crInfo(); crRendu(); return; }
+      const p = pt(ev), n = parCle[gl.k];
+      let corps;
+      if(p.y < crGeo._tray.y1) corps = {cle: gl.k, retirer: true};
+      else {
+        const e = plan.etages.find(e => p.y < crGeo[e.cle].y1 + EC / 2) || plan.etages[plan.etages.length - 1];
+        corps = {cle: gl.k, etage: e.cle, x: Math.round(p.x - crGeo[e.cle].dx), y: Math.round(p.y - crGeo[e.cle].dy)};
+        Object.assign(n, {etage: e.cle, x: corps.x, y: corps.y, place: 'manuel'});
+      }
+      crSel = gl.k;
+      const r = await api('api/carte/positions', corps);
+      if(!r.ok) alert(r.error);
+      if(corps.retirer) await crLoad(); else { crRendu(); crInfo(); }
+    });
+  });
+}
+function crInfo(){
+  const n = crData && crData.noeuds.find(n => n.cle === crSel);
+  if(!n){ $('#carteInfo').innerHTML = '<h2>Détail</h2><div class="mut">Touche un appareil sur la carte.</div>'; return; }
+  const TYPE = {box: 'box', repeteur: 'répéteur Wi-Fi', wifi: 'appareil Wi-Fi', coordinateur: 'coordinateur Zigbee', routeur: 'relais Zigbee (routeur)', zigbee: 'appareil Zigbee (sur pile / terminal)'};
+  const ETAT = {ok: '<span class="ok">bon</span>', meh: '<span class="warn">moyen</span>', bad: '<span class="ko">mauvais</span>', off: '<span class="ko">hors ligne</span>', veille: 'en veille', inconnu: 'inconnu'};
+  const liens = crData.liens.filter(l => l.de === n.cle || l.a === n.cle).map(l => { const o = crData.noeuds.find(x => x.cle === (l.de === n.cle ? l.a : l.de));
+    return '<li><span>'+(l.reseau === 'wifi' ? '📶' : '🐝')+'</span><span>'+(l.type === 'maillage' ? 'voisin ' : l.de === n.cle ? 'vers ' : 'relaie ')+'<b>'+esc(o ? o.nom : '?')+'</b>'+(l.texte ? ' · '+esc(l.texte) : '')+' · '+(ETAT[l.etat] || l.etat)+'</span></li>'; });
+  const PL = {manuel: 'placé à la main', piece: 'dans sa pièce (zone de HA)', nom: 'pièce déduite de son nom (pas de zone de HA)', a_placer: 'à placer (pas de zone de HA sur le plan)'};
+  $('#carteInfo').innerHTML = '<h2>'+esc(n.nom)+'</h2><div class="kv"><span class="mut">Type</span><span>'+esc(TYPE[n.type] || n.type)+(n.modele ? ' · '+esc(n.modele) : '')+'</span>'
+    + '<span class="mut">État</span><span>'+(ETAT[n.etat] || esc(n.etat))+'</span><span class="mut">Place</span><span>'+esc(PL[n.place] || n.place)+'</span></div>'
+    + '<ul class="rec" style="margin-top:6px">'+(n.info || []).map(x => '<li><span>•</span><span>'+esc(x)+'</span></li>').join('')+liens.join('')+'</ul>'
+    + (n.place === 'manuel' ? '<div class="row" style="margin-top:8px"><button class="sec small" id="crRetour">↩️ Remettre dans sa pièce</button></div>' : '');
+  if($('#crRetour')) $('#crRetour').onclick = async () => { await api('api/carte/positions', {cle: n.cle, retirer: true}); crLoad(); };
+}
+async function crLoad(){
+  clearTimeout(crTimer);
+  let r;
+  try { r = await api('api/carte'); } catch(e){ $('#carteSvg').innerHTML = '<div class="ko">❌ '+esc(e.message)+'</div>'; return; }
+  if(!r.ok){ $('#carteSvg').innerHTML = '<div class="ko">❌ '+esc(r.error)+'</div>'; return; }
+  crData = r;
+  const rs = r.resume || {};
+  $('#carteHead').innerHTML = '<span class="pill">Plan : '+esc(r.plan.source && r.plan.source.startsWith('scripts') ? 'dépôt (plan/maison.json)' : r.plan.source || '?')+'</span><span class="pill">📶 '+rs.wifi+' · 🐝 '+rs.zigbee+'</span>'
+    + (rs.a_placer ? '<span class="pill warn">'+rs.a_placer+' à placer</span>' : '');
+  if(!crGlisse) { crRendu(); crInfo(); }
+  if(tab === 'carte') crTimer = setTimeout(() => { if(!crGlisse && !document.hidden) crLoad(); else crTimer = setTimeout(crLoad, 10000); }, 60000);
+}
+['#cWifi', '#cZb', '#cMesh', '#cNoms'].forEach(id => $(id).onchange = () => crRendu());
+$('#bZoom').onclick = () => { $('#carteWrap').classList.toggle('zoom'); $('#bZoom').textContent = $('#carteWrap').classList.contains('zoom') ? '🔍 Réduire' : '🔍 Agrandir'; };
+if(window.innerWidth < 700){ $('#carteWrap').classList.add('zoom'); $('#bZoom').textContent = '🔍 Réduire'; }
+loaders.carte = () => crLoad();
 
 // démarrage
 let t0 = 'apercu';
