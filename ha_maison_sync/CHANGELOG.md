@@ -1,3 +1,13 @@
+## 0.12.7
+- **Fin du blocage « une opération est déjà en cours »** à chaque « Envoyer ». L'envoi gardait la page en attente pendant toute sa durée. Si elle abandonnait (téléphone en veille, page rechargée, délai d'Ingress), l'envoi continuait en arrière-plan sans plus rien montrer, et chaque nouveau clic était refusé. Désormais :
+  - l'envoi (comme l'application, le retour arrière…) tourne **en tâche de fond** et s'affiche **en direct** : étape en cours, durée, journal ;
+  - un nouveau clic sur « Envoyer » pendant un envoi **le re-suit** au lieu d'échouer ;
+  - recharger la page ou revenir plus tard retrouve l'opération en cours ;
+  - l'état se lit même pendant une opération (plus d'erreur au rafraîchissement) ;
+  - un envoi lancé pendant la relecture de l'état attend son tour (affiché) au lieu d'échouer.
+- **Chaque diagnostic est borné** (2 min) : un diagnostic trop long est sauté pour cette fois (son ancien fichier reste) et l'envoi continue au lieu d'attendre indéfiniment.
+- **Durée de chaque étape** de l'envoi : écrite dans le journal de l'application, résumée à la fin (« ⏱ Durée : … »), et notée dans `exports/envoi.json` (avec la version de l'application) pour repérer une étape lente.
+
 ## 0.12.6
 - **« Opération en cours »** dit maintenant laquelle (envoi, application à HA, lecture de l'état…) et depuis combien de temps ; au-delà de 15 min, il conseille de redémarrer l'application. Début et fin de chaque opération (avec sa durée) sont écrits dans le journal.
 - Un « Envoyer » qui tombe pendant la simple relecture de l'état (faite toutes les 2 min par l'interface) attend sa fin (au plus 90 s) au lieu d'échouer.

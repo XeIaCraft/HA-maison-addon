@@ -18,6 +18,8 @@ import socket
 import struct
 import subprocess
 import tarfile
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -311,11 +313,77 @@ def fetch_states():
 
 # ───────────────────────── opérations ─────────────────────────
 class Run:
+    ecouteur = None          # 0.12.7 : suivi en direct de l'opération par l'interface (posé par server.py)
+
     def __init__(self):
         self.lines = []
 
     def __call__(self, msg):
         self.lines.append(msg)
+        f = Run.ecouteur
+        if f:
+            try:
+                f(msg)
+            except Exception:  # noqa: BLE001 — le suivi ne doit jamais casser l'opération
+                pass
+
+
+class Etapes:
+    """Durée de chaque étape d'un envoi (21/12 : « une opération est déjà en cours » sans savoir où l'envoi traînait) :
+    journal de l'add-on, étape en cours pour l'interface, exports/envoi.json pour Claude."""
+    ecouteur = None          # fn(nom de l'étape en cours), posé par server.py
+
+    def __init__(self):
+        self.durees, self.nom, self.t, self.t0 = [], None, None, time.time()
+
+    def __call__(self, nom):
+        self.fin()
+        self.nom, self.t = nom, time.time()
+        print(f"  … {nom}", flush=True)
+        f = Etapes.ecouteur
+        if f:
+            try:
+                f(nom)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def fin(self):
+        if self.nom:
+            d = round(time.time() - self.t, 1)
+            self.durees.append([self.nom, d])
+            print(f"  ✓ {self.nom} : {d} s", flush=True)
+            self.nom = None
+
+    def total(self):
+        return round(time.time() - self.t0, 1)
+
+    def resume(self):
+        self.fin()
+        lents = sorted((x for x in self.durees if x[1] >= 5), key=lambda x: -x[1])[:3]
+        return f"⏱ Durée : {round(self.total())} s" + (" (le plus long : " + ", ".join(f"{n} {round(d)} s" for n, d in lents) + ")"
+                                                      if lents else "")
+
+
+DIAG_DELAI_S = 120           # un diagnostic qui dépasse ce temps n'est pas exporté cette fois : l'envoi n'attend jamais indéfiniment
+
+
+def borne(fn, delai):
+    """fn() dans un fil, au plus `delai` secondes (TimeoutError au-delà ; le fil, abandonné, finit seul)."""
+    boite = {}
+
+    def f():
+        try:
+            boite["r"] = fn()
+        except BaseException as e:  # noqa: BLE001
+            boite["e"] = e
+    th = threading.Thread(target=f, daemon=True, name="envoi-borne")
+    th.start()
+    th.join(delai)
+    if th.is_alive():
+        raise TimeoutError(f"plus de {delai} s")
+    if "e" in boite:
+        raise boite["e"]
+    return boite.get("r")
 
 
 def status(refresh=False):
@@ -765,8 +833,10 @@ def export_history(ex, log, repo=None, now=None):
         f"({found} entité(s) avec des données).")
 
 
-def export_reseau(o, ex, log):
-    """Diagnostics (réseau Wi-Fi, Zigbee / MQTT, fiabilité des appareils) : exports/reseau/, masqués, + rapport.md commun."""
+def export_reseau(o, ex, log, etapes=None, delai=None):
+    """Diagnostics (réseau Wi-Fi, Zigbee / MQTT, fiabilité des appareils, charge du Pi, carte) : exports/reseau/, masqués,
+    + rapport.md commun. 0.12.7 : chacun au plus `delai` s (DIAG_DELAI_S), écrit d'abord dans un dossier temporaire —
+    un diagnostic trop long est sauté (son ancien fichier reste) au lieu de bloquer l'envoi."""
     actifs = [n for n in ("reseau_diagnostic", "zigbee_diagnostic", "fiabilite_diagnostic", "charge_diagnostic") if o.get(n, True)]
     if not actifs:
         shutil.rmtree(ex / "reseau", ignore_errors=True)
@@ -776,45 +846,61 @@ def export_reseau(o, ex, log):
     import rapport
     import reseau
     import zigbee
+    delai = delai or DIAG_DELAI_S
+    etapes = etapes or (lambda nom: None)
     d = ex / "reseau"
     for f, n in (("diagnostic.json", "reseau_diagnostic"), ("zigbee.json", "zigbee_diagnostic"), ("fiabilite.json", "fiabilite_diagnostic"),
                  ("charge.json", "charge_diagnostic")):
         if n not in actifs:
             (d / f).unlink(missing_ok=True)
-    an_r = an_z = an_f = an_c = None
-    for n, fn in (("reseau_diagnostic", lambda: reseau.DIAG.exporter(ex, log)), ("zigbee_diagnostic", lambda: zigbee.ZB.exporter(ex, log)),
-                  ("fiabilite_diagnostic", lambda: fiabilite.FIAB.exporter(ex, log)), ("charge_diagnostic", lambda: charge.CH.exporter(ex, log))):
-        if n not in actifs:
-            continue
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="ham-diag-"))
+
+    def lancer(nom, fn):
+        """fn(dossier temporaire) borné ; ses fichiers rejoignent exports/reseau/ seulement s'il a fini à temps."""
+        etapes(nom)
+        t = tmp / nom.replace(" ", "_")
         try:
-            res = fn()
+            res = borne(lambda: fn(t), delai)
+        except TimeoutError:
+            log(f"⚠️ {nom} : trop long (plus de {delai} s), pas exporté cette fois (l'envoi continue).")
+            return None
         except Exception as e:  # noqa: BLE001 — un diagnostic en panne n'empêche pas les autres
-            log(f"⚠️ {n} non exporté : {e}")
-            continue
-        if n == "reseau_diagnostic":
-            an_r = res
-        elif n == "zigbee_diagnostic":
-            an_z = res
-        elif n == "charge_diagnostic":
-            an_c = res
-        else:
-            an_f = res
-    if "reseau_diagnostic" in actifs or "zigbee_diagnostic" in actifs:
-        try:
+            log(f"⚠️ {nom} non exporté : {e}")
+            return None
+        if (t / "reseau").is_dir():
+            d.mkdir(parents=True, exist_ok=True)
+            for f in (t / "reseau").iterdir():
+                if f.is_file():
+                    shutil.copyfile(f, d / f.name)
+        return res
+    an_r = an_z = an_f = an_c = None
+    try:
+        if "reseau_diagnostic" in actifs:
+            an_r = lancer("diagnostic réseau", lambda t: reseau.DIAG.exporter(t, log))
+        if "zigbee_diagnostic" in actifs:
+            an_z = lancer("diagnostic Zigbee", lambda t: zigbee.ZB.exporter(t, log))
+        if "fiabilite_diagnostic" in actifs:
+            an_f = lancer("diagnostic fiabilité", lambda t: fiabilite.FIAB.exporter(t, log))
+        if "charge_diagnostic" in actifs:
+            an_c = lancer("diagnostic charge du Pi", lambda t: charge.CH.exporter(t, log))
+        if "reseau_diagnostic" in actifs or "zigbee_diagnostic" in actifs:
             import carte
-            carte.CARTE.exporter(ex, reseau.DIAG.analyse() if "reseau_diagnostic" in actifs else None,
-                                 zigbee.ZB.analyse() if "zigbee_diagnostic" in actifs else None, log)
-        except Exception as e:  # noqa: BLE001
-            log(f"⚠️ carte non exportée : {e}")
-    else:
-        (d / "carte.json").unlink(missing_ok=True)
-    if an_r or an_z or an_f or an_c:
-        d.mkdir(parents=True, exist_ok=True)
-        (d / "rapport.md").write_text(rapport.complet(an_r, an_z, an_f, an_c), encoding="utf-8")
+            lancer("carte", lambda t: carte.CARTE.exporter(t, reseau.DIAG.analyse() if "reseau_diagnostic" in actifs else None,
+                                                           zigbee.ZB.analyse() if "zigbee_diagnostic" in actifs else None, log))
+        else:
+            (d / "carte.json").unlink(missing_ok=True)
+        if an_r or an_z or an_f or an_c:
+            etapes("rapport des diagnostics")
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "rapport.md").write_text(rapport.complet(an_r, an_z, an_f, an_c), encoding="utf-8")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def export(force=False):
     log = Run()
+    et = Etapes()
+    et("dépôt GitHub (récupération)")
     o = ensure_repo(log)
     cfg = config_dir()
     st = load_state()
@@ -830,6 +916,7 @@ def export(force=False):
         log("ℹ️ Les nouveautés de GitHub ne concernent pas HA (notes, scripts, documentation) : rien à appliquer avant l'envoi.")
 
     # 1) fichiers gérés (jamais de suppression côté dépôt)
+    et("fichiers gérés")
     shutil.rmtree(REPO / "exports" / "redacted", ignore_errors=True)
     skipped, copied = [], 0
     full_access = bool(o.get("full_access"))
@@ -853,6 +940,7 @@ def export(force=False):
     log(f"{copied} fichier(s) géré(s) mis à jour dans le dépôt.")
 
     # 2) exports en lecture seule (jamais appliqués à HA)
+    et("configuration et dashboards")
     ex = REPO / "exports"
     ex.mkdir(exist_ok=True)
     conf = cfg / "configuration.yaml"
@@ -878,6 +966,7 @@ def export(force=False):
                     skipped.append(f".storage/{f.name}")
                 else:
                     shutil.copyfile(f, ex / "lovelace" / f.name)
+    et("inventaire des entités")
     states = fetch_states()
     if states is not None:
         inv = []
@@ -896,23 +985,36 @@ def export(force=False):
     else:
         log("⚠️ Inventaire des entités non mis à jour (API Core indisponible).")
     if o.get("export_full", True) or full_access:
+        et("export complet (registres, aides, journal, système)")
         export_full(cfg, ex, log, skipped)
+    et("historique d'observation")
     try:
         export_history(ex, log)
     except Exception as e:  # ne doit jamais empêcher l'envoi
         log(f"⚠️ Historique d'observation non exporté : {e}")
     try:
-        export_reseau(o, ex, log)
+        export_reseau(o, ex, log, et)
     except Exception as e:  # ne doit jamais empêcher l'envoi
         log(f"⚠️ Diagnostic réseau non exporté : {e}")
     if full_access:
+        et("export total")
         export_total(cfg, ex, log)
     else:
         shutil.rmtree(ex / "total", ignore_errors=True)
     if skipped:
         log("🔒 Valeurs sensibles masquées (le reste du fichier est envoyé ; copie dans exports/) : " + ", ".join(sorted(set(skipped))))
 
+    et.fin()
+    try:                                   # durées de cet envoi (celle du commit + envoi : celle de l'envoi précédent)
+        (ex / "envoi.json").write_text(json.dumps({
+            "version_application": os.environ.get("HA_MAISON_VERSION") or None, "le": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "etapes_s": et.durees, "avant_commit_s": et.total(), "commit_envoi_precedent_s": st.get("duree_git_s")},
+            ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
     # 3) commit + push
+    et("commit + envoi vers GitHub")
     git("add", "-A")
     if full_access and (ex / "total").is_dir():
         git("add", "-f", "-A", "exports/total")      # .gitignore ignore .storage/ etc. : on force pour ce dossier voulu
@@ -924,10 +1026,13 @@ def export(force=False):
         git("push", "-u", "origin", f"HEAD:{o['branch']}")
         head = git("rev-parse", "HEAD")
         log(f"✅ Envoyé vers GitHub ({head[:7]}).")
+    et.fin()
+    st["duree_git_s"] = et.durees[-1][1] if et.durees else None
+    log(et.resume())
     st["last_applied"] = head
     st["last_export"] = time.strftime("%Y-%m-%d %H:%M:%S")
     save_state(st)
-    return {"log": log.lines, "skipped": sorted(set(skipped)), "redacted": sorted(set(skipped))}
+    return {"log": log.lines, "skipped": sorted(set(skipped)), "redacted": sorted(set(skipped)), "etapes": et.durees}
 
 
 def make_plan(o, sha):

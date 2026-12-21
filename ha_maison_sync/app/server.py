@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import secrets
 import threading
 import time
 import traceback
@@ -45,6 +46,81 @@ def rendre():
     LOCK.release()
     if j and q and t:
         print(f"■ {NOMS_OP.get(q, q)} : fin en {round(time.time() - t)} s", flush=True)
+
+
+# ───── opérations en tâche de fond (0.12.7) ─────
+# 21/12 : « une opération est déjà en cours » à chaque clic. L'envoi tenait la requête HTTP ouverte pendant toute sa durée :
+# si l'interface (Ingress, téléphone en veille) abandonnait la requête, l'envoi continuait, LOCK pris, et chaque nouveau clic
+# était refusé sans rien montrer. Désormais l'opération tourne dans un fil, l'interface suit sa progression (api/job) ;
+# un nouveau clic sur la même opération la RE-SUIT au lieu d'échouer.
+JOB = {}                         # dernière opération lancée : id, quoi, debut, fin, lignes, etape, ok, erreur, resultat
+JOB_VERROU = threading.Lock()
+ATTENTE_JOB_S = 600              # au plus 10 min d'attente derrière une lecture de l'état (bornée par les délais de git)
+STATUT = {}                      # dernier état complet (refresh=1), rendu pendant une opération
+
+
+def vue_job(j=None, maintenant=None):
+    j = JOB if j is None else j
+    if not j:
+        return None
+    t = maintenant or time.time()
+    return {"id": j["id"], "quoi": j["quoi"], "nom": NOMS_OP.get(j["quoi"], j["quoi"]), "debut": j["debut"], "fin": j.get("fin"),
+            "duree": round((j.get("fin") or t) - j["debut"]), "etape": j.get("etape"), "attente": bool(j.get("attente")),
+            "lignes": list(j["lignes"][-400:]), "ok": j.get("ok"), "erreur": j.get("erreur"),
+            "resultat": j.get("resultat") if j.get("fin") else None, "bloquee": not j.get("fin") and t - j["debut"] >= BLOQUEE_S}
+
+
+def lancer_job(quoi, fn, body):
+    """Lance l'opération dans un fil ; None si une opération lancée ainsi est déjà en cours."""
+    global JOB
+    with JOB_VERROU:
+        if JOB and not JOB.get("fin"):
+            return None
+        JOB = j = {"id": secrets.token_hex(6), "quoi": quoi, "debut": time.time(), "lignes": []}
+    threading.Thread(target=executer_job, args=(j, fn, body), daemon=True, name="operation").start()
+    return j
+
+
+def executer_job(j, fn, body):
+    if not LOCK.acquire(blocking=False):
+        j["attente"] = True      # derrière une lecture de l'état (ou une opération directe) : on attend son tour
+        if not LOCK.acquire(timeout=ATTENTE_JOB_S):
+            j.update(erreur=occupe(), ok=False, fin=time.time())
+            return
+        j["attente"] = False
+    EN_COURS.update(quoi=j["quoi"], depuis=time.time(), journal=True)
+    print(f"▶ {NOMS_OP.get(j['quoi'], j['quoi'])} : début", flush=True)
+    sync.Run.ecouteur = j["lignes"].append
+    sync.Etapes.ecouteur = lambda nom: j.__setitem__("etape", nom)
+    try:
+        j["resultat"] = fn(body)
+        j["ok"] = True
+    except sync.SyncError as e:
+        j["erreur"], j["ok"] = str(e), False
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        j["erreur"], j["ok"] = f"Erreur inattendue : {type(e).__name__}: {e}", False
+    finally:
+        sync.Run.ecouteur = None
+        sync.Etapes.ecouteur = None
+        j["fin"] = time.time()
+        if not j.get("ok"):
+            print(f"✖ {NOMS_OP.get(j['quoi'], j['quoi'])} : {j.get('erreur')}"
+                  + (f" (étape : {j['etape']})" if j.get("etape") else ""), flush=True)
+        rendre()
+
+
+def statut_occupe():
+    """État rendu SANS toucher à git pendant qu'une opération tient LOCK (avant : erreur « opération en cours »)."""
+    base = sync.status(False)
+    res = dict(STATUT) if STATUT else dict(base)
+    for k in ("last_applied", "last_export", "last_apply", "snapshots", "pubkey"):
+        res[k] = base.get(k)
+    q, t = EN_COURS.get("quoi"), EN_COURS.get("depuis")
+    res["occupe"] = {"quoi": q, "nom": NOMS_OP.get(q, q), "depuis": t} if q else {"quoi": None, "nom": "une opération", "depuis": None}
+    j = vue_job()
+    res["job"] = j if j and not j.get("fin") else None
+    return res
 
 
 def occupe(maintenant=None):
@@ -216,14 +292,20 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 traceback.print_exc()
                 self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
+        elif u.path == "/api/job":
+            self._json({"ok": True, "job": vue_job()})
         elif u.path == "/api/status":
             refresh = parse_qs(u.query).get("refresh", ["0"])[0] == "1"
             if not prendre("/api/status", journal=False):
-                return self._json({"ok": False, "error": occupe(), "occupe": dict(EN_COURS)}, 409)
+                return self._json({"ok": True, **statut_occupe()})
             try:
-                self._json({"ok": True, **sync.status(refresh)})
+                res = sync.status(refresh)
+                if refresh and not res.get("error"):
+                    STATUT.clear()
+                    STATUT.update(res)
             finally:
                 rendre()
+            self._json({"ok": True, **res})
         else:
             self._json({"ok": False, "error": "Introuvable"}, 404)
 
@@ -247,6 +329,15 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 traceback.print_exc()
                 return self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
+        if body.pop("suivi", False):                 # interface 0.12.7 : opération en tâche de fond, progression par api/job
+            j = lancer_job(path, fn, body)
+            if j is not None:
+                return self._json({"ok": True, "job": vue_job(j)})
+            cur = vue_job()
+            if cur["quoi"] == path:
+                return self._json({"ok": True, "deja": True, "job": cur})
+            return self._json({"ok": False, "job": cur, "error": f"{cur['nom'][0].upper() + cur['nom'][1:]} est déjà en cours "
+                               f"(depuis {cur['duree']} s) : elle est suivie ci-dessous ; relance ton action quand elle sera finie."}, 409)
         if not prendre(path, attendre_s=90):
             return self._json({"ok": False, "error": occupe(), "occupe": dict(EN_COURS)}, 409)
         try:

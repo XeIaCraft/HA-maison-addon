@@ -270,18 +270,21 @@ document.querySelectorAll('[data-go]').forEach(el => el.onclick = e => { if(!e.t
 // ───── Synchro ─────
 let syncData = null;
 function showLog(lines, extra){ $('#out').className = ''; $('#out').innerHTML = '<pre>' + esc((lines||[]).join('\n')) + '</pre>' + (extra||''); }
-function showError(e){ $('#out').className='ko'; $('#out').innerHTML = '❌ ' + esc(e); }
+function showError(e, lines){ $('#out').className='ko'; $('#out').innerHTML = '❌ ' + esc(e) + (lines && lines.length ? '<pre>' + esc(lines.join('\n')) + '</pre>' : ''); }
 
 async function refresh(full){
   let s;
   try { s = await api('api/status?refresh=' + (full === false ? '0' : '1')); } catch(e){ return; }
   if(!s.ok){ if(!syncData) $('#stateBody').innerHTML = '<span class="warn">'+esc(s.error)+'</span>'; return; }
+  if(s.job && !s.job.fin && suiviId !== s.job.id) suivreDeFond(s.job);      // opération lancée ailleurs / avant le rechargement
   syncData = s;
   const p = s.plan, n = p ? p.add + p.modify + p.delete : 0;
   let h = '<div class="kv"><span class="mut">Dépôt</span><span><code>'+esc(s.repository||'(non configuré)')+'</code> · branche <code>'+esc(s.branch)+'</code></span>'
         + '<span class="mut">Dernier envoi</span><span>'+esc(s.last_export||'—')+'</span><span class="mut">Dernière application</span><span>'+esc(s.last_apply||'—')+'</span>'
         + '<span class="mut">Sauvegardes</span><span>'+s.snapshots+'</span></div>';
   if(s.error) h += '<div class="ko" style="margin-top:8px">⚠️ '+esc(s.error)+'</div>';
+  if(s.occupe && s.occupe.quoi && !s.occupe.quoi.endsWith('api/status'))
+    h += '<div class="warn" style="margin-top:8px">⏳ '+esc(s.occupe.nom)+' en cours'+(s.occupe.depuis ? ' depuis '+dur(Date.now()/1000 - s.occupe.depuis) : '')+' (état affiché : celui d\'avant).</div>';
   const na = aAppliquer(s), loc = n - na;
   h += '<div style="margin-top:8px">' + (p ? (na ? '<span class="pill warn">'+na+' fichier(s) à appliquer</span>' : '<span class="pill ok">HA est à jour avec le dépôt</span>')
         + (loc > 0 ? ' <span class="pill">'+loc+' fichier(s) modifié(s) dans HA, à envoyer</span>' : '') : '') + '</div>';
@@ -306,13 +309,49 @@ function tileSync(){
   chip('sync', 'Synchro', lvl);
 }
 
+// 0.12.7 : les opérations (envoi, application…) tournent en tâche de fond ; on suit leur progression (api/job).
+// Recliquer pendant un envoi re-suit l'envoi en cours au lieu d'afficher « une opération est déjà en cours ».
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let suiviId = null;
+async function suivre(job, note){
+  suiviId = job.id;
+  const tete = note ? '<div class="warn" style="margin-bottom:6px">'+esc(note)+'</div>' : '';
+  let j = job, rate = 0;
+  try{
+    for(;;){
+      if(j.fin){
+        if(j.ok){ render(j.quoi, j.resultat || {}); if(tete) $('#out').insertAdjacentHTML('afterbegin', tete); }
+        else showError(j.erreur || 'Échec.', j.lignes);
+        return j;
+      }
+      const etat = j.attente ? 'attend la fin de la lecture de l\'état' : (j.etape ? 'étape : ' + j.etape : 'en cours');
+      $('#out').className = '';
+      $('#out').innerHTML = tete + '<div class="mut">⏳ ' + esc(j.nom) + ' — ' + esc(etat) + ' — ' + dur(j.duree) + '</div>'
+        + (j.bloquee ? '<div class="ko" style="margin-top:6px">Elle dure depuis plus de 15 min'+(j.etape ? ', bloquée à l\'étape « '+esc(j.etape)+' »' : '')
+                       + ' : redémarre l\'application (Paramètres → Modules complémentaires → HA-maison Sync → Redémarrer) et copie la fin de son Journal.</div>' : '')
+        + (j.lignes && j.lignes.length ? '<pre>' + esc(j.lignes.join('\n')) + '</pre>' : '');
+      await sleep(1500);
+      let r = null;
+      try { r = await api('api/job'); rate = 0; } catch(e){ if(++rate > 40){ showError('Plus de réponse de l\'application : recharge la page.'); return null; } continue; }
+      if(!r.job || r.job.id !== job.id){ showError('L\'application a redémarré pendant l\'opération : son résultat est perdu (regarde « Dernier envoi » ci-dessus).', j.lignes); return null; }
+      j = r.job;
+    }
+  } finally { if(suiviId === job.id) suiviId = null; }
+}
+async function suivreDeFond(job){
+  if(suiviId) return;
+  busy(true);
+  await suivre(job);
+  busy(false); refresh();
+}
 async function run(path, body, confirmMsg){
   if(confirmMsg && !confirm(confirmMsg)) return;
   show('synchro');
   busy(true); $('#out').className='mut'; $('#out').textContent='En cours…';
   try{
-    const r = await api(path, body);
-    if(!r.ok) showError(r.error); else render(path, r);
+    const r = await api(path, Object.assign({}, body, {suivi: true}));
+    if(r.job && suiviId !== r.job.id) await suivre(r.job, r.ok ? (r.deja ? 'Cette opération était déjà en cours : voici où elle en est.' : '') : r.error);
+    else if(!r.ok) showError(r.error); else if(!r.job) render(path, r);
   }catch(e){ showError(e.message); }
   busy(false); refresh();
 }

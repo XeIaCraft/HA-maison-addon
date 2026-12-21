@@ -1371,8 +1371,6 @@ _h4 = reseau.garder_ips([], _memo, 1000.0 + 86400)
 ok(_h1[0]["ips"] == ["192.168.128.142"] and _h2[0]["ips"] == ["192.168.128.142"] and _h2[0]["ip_gardee"]
    and _h3 and _h3[0]["ips"] == ["192.168.128.142"] and _h4 == [] and not _memo,
    "0.12.5 : adresse d'un appareil de HA (capteur IP indisponible) gardée 24 h, puis oubliée")
-_cfgv = yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())
-ok(_cfgv["version"] == "0.12.6", "0.12.6 : version")
 
 # ───────── 0.12.6 : « opération en cours » dit laquelle, depuis quand, et quoi faire si elle est bloquée ─────────
 ok(server.prendre("/api/export", journal=False) and not server.prendre("/api/apply", journal=False)
@@ -1394,6 +1392,114 @@ ok(not server.prendre("/api/export", journal=False, attendre_s=5) and _time.time
    "0.12.6 : derrière une vraie opération (application à HA), refus immédiat")
 server.rendre()
 
+
+# ───────── 0.12.7 : opérations en tâche de fond suivies par l'interface, durées des étapes, diagnostics bornés ─────────
+ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.7", "0.12.7 : version")
+_vrai_export = server.ACTIONS["/api/export"]
+_feu = threading.Event()
+def _faux_export(body):
+    lg, et = sync.Run(), sync.Etapes()
+    et("dépôt GitHub (récupération)"); lg("Dépôt prêt.")
+    et("diagnostic réseau"); lg("🌐 diagnostic"); _feu.wait(10)
+    lg(et.resume())
+    return {"log": lg.lines, "etapes": et.durees}
+server.ACTIONS["/api/export"] = _faux_export
+_srv5 = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+threading.Thread(target=_srv5.serve_forever, daemon=True).start()
+_b5 = f"http://127.0.0.1:{_srv5.server_address[1]}/"
+def _post5(chemin, corps):
+    try:
+        return json.loads(_op.open(_ur.Request(_b5 + chemin, data=json.dumps(corps).encode(), headers={"Content-Type": "application/json"}), timeout=10).read())
+    except _ur.HTTPError as e:
+        return dict(json.loads(e.read()), http=e.code)
+_t = _time.time()
+_r1 = _post5("api/export", {"force": False, "suivi": True})
+ok(_r1["ok"] and _r1["job"]["id"] and not _r1["job"]["fin"] and _time.time() - _t < 3,
+   "0.12.7 : « Envoyer » répond tout de suite (l'envoi tourne en tâche de fond)")
+_time.sleep(0.4)
+_r2 = _post5("api/export", {"force": False, "suivi": True})
+ok(_r2["ok"] and _r2.get("deja") and _r2["job"]["id"] == _r1["job"]["id"],
+   "0.12.7 : recliquer sur « Envoyer » pendant l'envoi le re-suit (plus d'erreur « opération déjà en cours »)")
+_r3 = _post5("api/apply", {"suivi": True})
+ok(not _r3["ok"] and _r3.get("http") == 409 and _r3["job"]["quoi"] == "/api/export" and "L'envoi vers GitHub est déjà en cours" in _r3["error"],
+   "0.12.7 : « Appliquer » pendant un envoi : refus qui nomme l'envoi et le fait suivre")
+_j = json.loads(_op.open(_b5 + "api/job", timeout=10).read())["job"]
+ok(_j["etape"] == "diagnostic réseau" and "Dépôt prêt." in _j["lignes"] and _j["nom"] == "l'envoi vers GitHub",
+   "0.12.7 : progression en direct (étape en cours, lignes du journal)")
+_st = json.loads(_op.open(_b5 + "api/status?refresh=1", timeout=10).read())
+ok(_st["ok"] and _st["occupe"]["quoi"] == "/api/export" and _st["job"]["id"] == _r1["job"]["id"],
+   "0.12.7 : l'état se lit pendant l'envoi (sans erreur, sans toucher à git) et dit ce qui tourne")
+_feu.set()
+for _ in range(50):
+    _j = json.loads(_op.open(_b5 + "api/job", timeout=10).read())["job"]
+    if _j["fin"]:
+        break
+    _time.sleep(0.1)
+ok(_j["fin"] and _j["ok"] and _j["resultat"]["log"][-1].startswith("⏱ Durée") and not server.LOCK.locked() and not server.EN_COURS,
+   "0.12.7 : fin de l'envoi : résultat rendu, verrou libéré")
+_feu.clear()
+server.prendre("/api/status", journal=False)            # une lecture de l'état en cours : l'envoi attend son tour
+_r4 = _post5("api/export", {"suivi": True})
+_time.sleep(0.3)
+_j = json.loads(_op.open(_b5 + "api/job", timeout=10).read())["job"]
+ok(_r4["ok"] and _j["attente"] and not _j["fin"], "0.12.7 : derrière une lecture de l'état, l'envoi attend (affiché) au lieu d'échouer")
+server.rendre(); _feu.set()
+for _ in range(50):
+    _j = json.loads(_op.open(_b5 + "api/job", timeout=10).read())["job"]
+    if _j["fin"]:
+        break
+    _time.sleep(0.1)
+ok(_j["fin"] and _j["ok"] and not _j["attente"], "0.12.7 : … puis l'envoi passe")
+def _export_panne(body):
+    sync.Run()("début"); raise sync.SyncError("git push a échoué : test")
+server.ACTIONS["/api/export"] = _export_panne
+_r5 = _post5("api/export", {"suivi": True})
+for _ in range(50):
+    _j = json.loads(_op.open(_b5 + "api/job", timeout=10).read())["job"]
+    if _j["fin"]:
+        break
+    _time.sleep(0.1)
+ok(_j["id"] == _r5["job"]["id"] and _j["ok"] is False and "git push" in _j["erreur"] and _j["lignes"] == ["début"] and not server.LOCK.locked(),
+   "0.12.7 : envoi en échec : erreur et journal rendus, verrou libéré")
+_r6 = _post5("api/export", {})                                          # ancienne interface (sans suivi) : toujours servie
+ok(not _r6["ok"] and "git push" in _r6["error"] and not server.LOCK.locked(), "0.12.7 : appel direct (sans suivi) toujours accepté")
+server.ACTIONS["/api/export"] = _vrai_export
+_srv5.shutdown()
+ok("api/job" in html_ or "api/job" in (ROOT / "ha_maison_sync" / "app" / "index.html").read_text(), "0.12.7 : l'interface suit api/job")
+
+# diagnostics bornés : un diagnostic trop long est sauté, les autres sont exportés, rien n'arrive après coup
+class _Lent:
+    def exporter(self, ex, log):
+        _time.sleep(2.5)
+        (ex / "reseau").mkdir(parents=True, exist_ok=True); (ex / "reseau" / "diagnostic.json").write_text("{}")
+        return {"x": 1}
+    def analyse(self):
+        return {}
+class _Vite:
+    def __init__(self, f): self.f = f
+    def exporter(self, ex, log):
+        (ex / "reseau").mkdir(parents=True, exist_ok=True); (ex / "reseau" / self.f).write_text('{"ok": 1}')
+        return {"echantillons_24h": 1}
+_sauv = (server.reseau.DIAG, server.charge.CH)
+server.reseau.DIAG, server.charge.CH = _Lent(), _Vite("charge.json")
+_ex9 = _pl.Path(_tf.mkdtemp()); _lg9 = []; _et9 = sync.Etapes()
+_rap = server.sync  # noqa
+import rapport as _rapM
+_vrai_complet = _rapM.complet
+_rapM.complet = lambda *a: "# rapport\n"
+_t = _time.time()
+sync.export_reseau(dict(sync.options(), reseau_diagnostic=True, zigbee_diagnostic=False, fiabilite_diagnostic=False, charge_diagnostic=True),
+                   _ex9, _lg9.append, _et9, delai=1)
+_dt = _time.time() - _t
+_time.sleep(2.5)
+ok(_dt < 2.4 and any("diagnostic réseau : trop long" in x for x in _lg9) and (_ex9 / "reseau" / "charge.json").exists()
+   and not (_ex9 / "reseau" / "diagnostic.json").exists(),
+   "0.12.7 : diagnostic trop long sauté (l'envoi continue), les autres exportés, rien d'écrit après coup")
+ok([n for n, _ in _et9.durees][:2] == ["diagnostic réseau", "diagnostic charge du Pi"], "0.12.7 : durée de chaque diagnostic notée")
+_rapM.complet = _vrai_complet
+server.reseau.DIAG, server.charge.CH = _sauv
+_e = sync.Etapes(); _e.durees = [["a", 1.0], ["git", 42.0], ["b", 7.3]]
+ok(_e.resume().startswith("⏱ Durée") and "git 42 s, b 7 s" in _e.resume(), "0.12.7 : résumé des durées (étapes les plus longues)")
 
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)
