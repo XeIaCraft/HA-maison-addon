@@ -1125,6 +1125,21 @@ _ap = [{"cle": "ip:192.168.129.40", "role": "repeteur", "ip": "192.168.129.40", 
 ok(reseau.deplacements(_av, _ap) == {"ip:192.168.128.157": "ip:192.168.129.40"}, "0.12 : répéteur retrouvé à sa nouvelle adresse IP (même MAC)")
 ok(reseau.deplacements(_av, _ap + [{"cle": "ip:192.168.129.41", "role": "appareil", "ip": "192.168.129.41", "mac": _M, "nom": "?"}]) == {},
    "0.12 : deux nouvelles adresses possibles → pas de rapprochement hasardeux")
+# 0.12.5 : le répéteur ALTERNE entre deux adresses déjà connues (.157 ↔ .129.40) ; l'ancienne reste listée (absente)
+_ap2 = [{"cle": "ip:192.168.128.157", "role": "appareil", "ip": "192.168.128.157", "mac": _M, "nom": "?", "vu_le": 900.0},
+        {"cle": "ip:192.168.129.40", "role": "repeteur", "ip": "192.168.129.40", "mac": _M, "nom": "TL-WA850RE", "via": "box"},
+        {"cle": "ip:192.168.128.142", "role": "appareil", "ip": "192.168.128.142", "mac": _M, "nom": "Détecteur", "ha": True}]
+ok(reseau.deplacements(_av, _ap2, ["192.168.129.40", "192.168.128.157"]) == {"ip:192.168.128.157": "ip:192.168.129.40"}
+   and reseau.deplacements(_ap2[1:], [dict(_av[0], vu_le=None), dict(_ap2[1], role="appareil", vu_le=1000.0)],
+                           ["192.168.129.40", "192.168.128.157"]) == {"ip:192.168.129.40": "ip:192.168.128.157"},
+   "0.12.5 : répéteur qui alterne entre deux adresses connues → suivi d'une adresse à l'autre (dans les deux sens)")
+ok(reseau.deplacements(_av, [dict(_av[0], vu_le=None)] + _ap2[1:], ["192.168.129.40", "192.168.128.157"]) == {},
+   "0.12.5 : ancienne adresse toujours présente et toujours répéteur → pas de déplacement")
+_dR = reseau.deduire({"192.168.1.1": "aa:bb:cc:00:00:01", "192.168.1.40": _M, "192.168.1.57": _M, "192.168.1.42": _M},
+                     "192.168.1.1", [], {}, {"192.168.1.57": {"friendlyName": "Range Extender"}}, {"192.168.1.40": "TL-WA850RE.home"},
+                     {}, [], _fab, (), {"192.168.1.57": 900.0})
+ok(next(a for a in _dR["appareils"] if a["role"] == "repeteur")["ip"] == "192.168.1.40",
+   "0.12.5 : l'ancienne adresse d'un répéteur (absente du balayage) ne lui est plus attribuée")
 _dg = reseau.Diagnostic()
 _dg.choix = {"appareils": {"ip:192.168.128.157": {"nom": "Répéteur cuisine", "role": "repeteur"}}, "bssid": {}}
 _dg.etat = {"deduit": {"appareils": _av, "points_acces": []}, "arp": {"192.168.129.40": _M, "192.168.128.142": _M}, "reseau": {}}
@@ -1213,6 +1228,15 @@ ok("sature" in _txt and "Mémoire du Pi presque pleine" in _txt and ("alimentati
 _md12 = "\n".join(_rap.charge_md(_anc))
 ok("# Charge du Raspberry Pi" in _md12 and "Frigate" in _md12 and "SOUS-TENSION" in _md12 and "Hotte cuisine Tension" in _md12,
    "rapport : section « Charge du Pi » (add-ons, alimentation, tension du secteur)")
+
+# 0.12.5 : 1500 MHz à 68 °C = repos du régulateur de fréquence, pas un bridage
+_et2 = dict(_et, minutes=[[_t0 + i * 60, 55.0, 0.0, 68.8, 4000, 1500] for i in range(60)], memoire={"total_mo": 8000, "dispo_mo": 5000},
+            systeme={"temp": 68.8, "freq": 2300, "freq_max": 2400, "sous_tension": False}, base={})
+_an2 = charge.analyser(_et2, _t0 + 60 * 60)
+ok(_an2["pi"]["frequence"]["min_occupe_24h"] is None and not any("bride" in r["texte"] for r in _an2["recommandations"]),
+   "0.12.5 : Pi à 68,8 °C avec un cœur à 1500 MHz → pas de faux « il se bride »")
+ok(_anc["pi"]["frequence"]["min_occupe_24h"] == 1500 and any("se bride" in r["texte"] for r in _anc["recommandations"]),
+   "0.12.5 : à 81 °C, fréquence descendue en plein travail → bridage toujours signalé")
 
 # saturation du Wi-Fi
 _iw = ("Survey data from wlan0\n\tfrequency:\t\t\t2412 MHz\n\tnoise:\t\t\t\t-92 dBm\n\tchannel active time:\t\t1000 ms\n\tchannel busy time:\t\t300 ms\n"
@@ -1326,6 +1350,29 @@ ok(all(t in html_ for t in ('data-tab="carte"', 'data-tab="charge"', "api/carte"
    "interface : onglets Carte et Charge du Pi (chemins relatifs)")
 _y = yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())
 ok(_y["options"]["charge_diagnostic"] is True and _y["schema"]["charge_diagnostic"] == "bool?", "config : option charge_diagnostic")
+
+# ───────── 0.12.5 : ampoule WiZ en économie d'énergie ; adresse d'un appareil de HA gardée 24 h ─────────
+_sw = {}
+for i in range(10):
+    reseau.ajouter_mesure(_sw, 1000.0 + i * 15, None, reseau.ECO_SEUIL)
+ok(not _sw["pannes"], "0.12.5 : WiZ : 10 pings perdus (2 min 30) ne font pas une coupure")
+for i in range(10, 25):
+    reseau.ajouter_mesure(_sw, 1000.0 + i * 15, None, reseau.ECO_SEUIL)
+ok(len(_sw["pannes"]) == 1 and _sw["pannes"][0][0] == 1000.0, "0.12.5 : WiZ : 5 min sans réponse = coupure (datée du premier ping perdu)")
+_so = {"pannes": [[0.0, 60.0], [100.0, 500.0], [600.0, None]]}
+reseau.oublier_courtes(_so, 300)
+ok(_so["pannes"] == [[100.0, 500.0], [600.0, None]], "0.12.5 : WiZ : micro-coupures mesurées avant effacées, les vraies gardées")
+ok(reseau.est_eco({"domaines": ["wiz"]}) and not reseau.est_eco({"domaines": ["esphome"]}), "0.12.5 : WiZ reconnue (domaine wiz)")
+_memo = {}
+_h1 = reseau.garder_ips([{"nom": "Détecteur", "macs": [], "ips": ["192.168.128.142"]}], _memo, 1000.0)
+_h2 = reseau.garder_ips([{"nom": "Détecteur", "macs": [], "ips": []}], _memo, 2000.0)
+_h3 = reseau.garder_ips([], _memo, 3000.0)
+_h4 = reseau.garder_ips([], _memo, 1000.0 + 86400)
+ok(_h1[0]["ips"] == ["192.168.128.142"] and _h2[0]["ips"] == ["192.168.128.142"] and _h2[0]["ip_gardee"]
+   and _h3 and _h3[0]["ips"] == ["192.168.128.142"] and _h4 == [] and not _memo,
+   "0.12.5 : adresse d'un appareil de HA (capteur IP indisponible) gardée 24 h, puis oubliée")
+_cfgv = yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())
+ok(_cfgv["version"] == "0.12.5", "0.12.5 : version")
 
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)

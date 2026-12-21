@@ -360,7 +360,10 @@ def analyser(etat, t, evenements=None):
           "temperature": {"actuelle": sysv.get("temp"), "max_24h": max(temps) if temps else None,
                           "moy_24h": round(sum(temps) / len(temps), 1) if temps else None},
           "frequence": {"actuelle": sysv.get("freq"), "max": sysv.get("freq_max"),
-                        "min_occupe_24h": min((m[5] for m in mins if len(m) > 5 and m[5] and m[1] is not None and m[1] >= 50), default=None)},
+                        # fréquence la plus basse quand il travaillait ET chauffait : sous CHAUD, un cœur à 1500 MHz est le
+                        # régulateur de fréquence au repos (minimum du Pi 5), pas un bridage (21/12 : faux « il se bride » à 68 °C)
+                        "min_occupe_24h": min((m[5] for m in mins if len(m) > 5 and m[5] and m[1] is not None and m[1] >= 50
+                                               and m[3] is not None and m[3] >= CHAUD), default=None)},
           "ventilateur_tr_min": sysv.get("ventilateur"),
           "alimentation": {"sous_tension": sysv.get("sous_tension"), "entite": etat.get("pi_entite"), "etat_ha": etat.get("pi_etat"),
                            "episodes_7j": (etat.get("base") or {}).get("pi_episodes") or []},

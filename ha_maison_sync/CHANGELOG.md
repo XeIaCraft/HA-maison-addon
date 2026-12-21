@@ -1,3 +1,9 @@
+## 0.12.5
+- **Répéteur qui alterne entre deux adresses IP** (celui de la cuisine passe de l'une à l'autre à chaque reconnexion) : suivi d'une adresse à l'autre même quand la nouvelle était déjà connue, et son ancienne adresse (absente du balayage) ne lui est plus attribuée. Ses statistiques ne sont plus coupées en deux sous deux noms.
+- **Ampoules WiZ** : en économie d'énergie, elles ratent des pings sans décrocher (HA ne les voit jamais tomber) ; une coupure n'est comptée qu'après 5 min sans réponse, et leurs micro-« coupures » d'avant sont effacées.
+- **Appareil de HA dont l'adresse vient d'un capteur** (détecteur de la cuisine en MQTT) : sa dernière adresse est gardée 24 h quand le capteur est indisponible, au lieu de le faire disparaître du diagnostic à chaque décrochage.
+- Charge du Pi : plus de faux « il se bride » à 68 °C. Un cœur à 1500 MHz est le repos normal du Pi 5 ; le bridage n'est signalé qu'au-dessus de 75 °C.
+
 ## 0.12.4
 - `reseau_test_debit_heures` accepte jusqu'à **168 h** (une semaine) au lieu de 48 : un test tous les 2 ou 3 jours suffit quand la ligne est stable (25 Mo par test).
 

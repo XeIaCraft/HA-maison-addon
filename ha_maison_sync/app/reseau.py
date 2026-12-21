@@ -71,6 +71,8 @@ REPETEUR_MOT = re.compile(r"repeat|r[ée]p[ée]t|extender|range ?ext|\bre\d{3}\b
                           r"\bex\d{4}\b|tl-wa|wifi ?booster|amplificateur|access ?point|point d.acc[eè]s", re.I)
 FABRICANTS_RESEAU = re.compile(r"tp-?link|netgear|devolo|avm|linksys|d-link|asustek|tenda|mercusys|strong|edimax|wavlink|"
                                r"ubiquiti|zyxel|sagemcom|technicolor|huawei|zte|cudy|ruijie|fritz|proximus|telenet", re.I)
+ECO_DOMAINES = {"wiz"}        # ampoules en économie d'énergie Wi-Fi : ratent des pings sans décrocher (21/12 : HA ne les voit jamais tomber)
+ECO_SEUIL = 20                # … coupure comptée après 20 mesures perdues d'affilée (5 min) au lieu de 2
 TELE_DOMAINES = {"samsungtv", "webostv", "braviatv", "philips_js", "androidtv", "androidtv_remote", "vizio", "panasonic_viera",
                  "hisense_aehdmi", "sharp_aquos"}
 PRIVES = {"mobile_app", "person", "device_tracker"}
@@ -854,6 +856,27 @@ def appareils_ha(cfg, etats, hotes=None, casts=None):
     return out
 
 
+def garder_ips(ha, memo, t):
+    """Appareil de HA dont l'adresse vient d'une entité devenue indisponible (21/12 : détecteur de la cuisine en MQTT, son
+    capteur « Adresse IP » indisponible à chaque décrochage → sorti du diagnostic) : sa dernière adresse est gardée 24 h.
+    `memo` = {nom|macs: [appareil, vu le]} (modifié)."""
+    out = []
+    for d in ha:
+        k = d["nom"] + "|" + ",".join(d.get("macs") or [])
+        if d.get("ips"):
+            memo[k] = [dict(d), t]
+        elif k in memo and t - memo[k][1] < VUS_S:
+            d = dict(d, ips=memo[k][0].get("ips") or [], ip_gardee=True)
+        out.append(d)
+    presents = {d["nom"] + "|" + ",".join(d.get("macs") or []) for d in ha}
+    for k, (d, vu) in list(memo.items()):
+        if t - vu >= VUS_S:
+            del memo[k]
+        elif k not in presents:                    # disparu de la liste (ni adresse ni MAC) : gardé tel quel 24 h
+            out.append(dict(d, ip_gardee=True))
+    return out
+
+
 def canal_zigbee(cfg):
     if cfg is None:
         return None
@@ -892,6 +915,15 @@ def _avec_canal(p):
 
 def est_tele(a):
     return bool(set(a.get("domaines") or []) & TELE_DOMAINES)
+
+
+def est_eco(a):
+    return bool(set(a.get("domaines") or []) & ECO_DOMAINES)
+
+
+def oublier_courtes(stat, seuil_s):
+    """Coupures de moins de `seuil_s` effacées (appareil en économie d'énergie : mesurées avant le 21/12 avec le seuil normal)."""
+    stat["pannes"] = [p for p in stat.get("pannes") or [] if p[1] is None or p[1] - p[0] >= seuil_s]
 
 
 def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssids_ha=(), absents=None, cidr=None):
@@ -942,7 +974,8 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
                 continue
             idt = identite(ip, m)
             s = (5 if d and m in d["macs"] else -10 if d else 0) + (3 if REPETEUR_MOT.search(idt) else 0) \
-                + (2 if pages.get(ip) else 0) + (1 if FABRICANTS_RESEAU.search(idt) else 0)
+                + (2 if pages.get(ip) else 0) + (1 if FABRICANTS_RESEAU.search(idt) else 0) \
+                - (4 if absents.get(ip) else 0)        # 21/12 : l'ancienne adresse d'un répéteur (absente) ne l'emporte pas
             if s > score_max:
                 meilleur, score_max = ip, s
         if meilleur:
@@ -1096,7 +1129,19 @@ def deplacements(avant, apres, arp_avant=None):
     out = {}
     for a in avant:
         k = a.get("cle") or ""
-        if a.get("role") not in ("box", "repeteur") or a.get("virtuel") or not k.startswith("ip:") or k in nouv or not a.get("mac"):
+        if a.get("role") not in ("box", "repeteur") or a.get("virtuel") or not k.startswith("ip:") or not a.get("mac"):
+            continue
+        n = nouv.get(k)
+        if n is not None and n.get("role") == a["role"] and not n.get("vu_le"):
+            continue                                   # toujours là, même rôle
+        # 21/12 : le répéteur de la cuisine ALTERNE entre deux adresses (.157 ↔ .129.40) : la nouvelle était déjà connue.
+        # Même MAC, même rôle, présent au dernier balayage, une seule adresse → c'est lui.
+        meme = [b for b in apres if b.get("mac") == a["mac"] and b.get("cle") != k and b.get("role") == a["role"] and not b.get("vu_le")
+                and not b.get("virtuel") and str(b.get("cle", "")).startswith("ip:")]
+        if len(meme) == 1 and (n is not None or meme[0].get("ip") in deja_ips):
+            out[k] = meme[0]["cle"]
+            continue
+        if n is not None:
             continue
         cand = [b for b in apres if b.get("mac") == a["mac"] and b.get("ip") and b["ip"] not in deja_ips and str(b.get("cle", "")).startswith("ip:")
                 and not b.get("ha") and not set(b.get("domaines") or []) & PRIVES]
@@ -1119,8 +1164,9 @@ def defaut_surveille(a):
 
 
 # ───────────────────────── statistiques et événements ─────────────────────────
-def ajouter_mesure(stat, t, rtt):
-    """Une mesure (rtt en ms, ou None = pas de réponse) dans les seaux de 10 min et le suivi des coupures."""
+def ajouter_mesure(stat, t, rtt, seuil=2):
+    """Une mesure (rtt en ms, ou None = pas de réponse) dans les seaux de 10 min et le suivi des coupures.
+    `seuil` : mesures perdues d'affilée qui font une coupure (2 ; ECO_SEUIL pour un appareil en économie d'énergie)."""
     seau = int(t // SEAU_S * SEAU_S)
     s = stat.setdefault("seaux", [])
     if not s or s[-1][0] != seau:
@@ -1139,7 +1185,7 @@ def ajouter_mesure(stat, t, rtt):
         stat["echecs"] = stat.get("echecs", 0) + 1
         if stat["echecs"] == 1:
             stat["premier_echec"] = t
-        if stat["echecs"] == 2:                      # 2 mesures perdues d'affilée (≥ 15 s) = coupure
+        if stat["echecs"] == seuil:                  # 2 mesures perdues d'affilée (≥ 15 s) = coupure
             pannes.append([stat["premier_echec"], None])
     stat["dernier"] = t
     stat["seaux"] = [x for x in s if x[0] >= t - GARDE_SEAUX_S]
@@ -1886,7 +1932,8 @@ class Diagnostic:
             if etats and cfg:
                 ips = self.etat.get("ha_ips") or {}
                 hotes = {k: (ips.get(h, h), dom) for k, (h, dom) in hotes_entrees(cfg).items()}
-                self.etat["ha"] = appareils_ha(cfg, etats, hotes, self.etat.get("casts")) or self.etat.get("ha")
+                ha_l = appareils_ha(cfg, etats, hotes, self.etat.get("casts")) or self.etat.get("ha") or []
+                self.etat["ha"] = garder_ips(ha_l, self.etat.setdefault("ha_vus", {}), time.time())
             if self.etat.get("arp"):
                 self._deduire()
 
@@ -1902,7 +1949,8 @@ class Diagnostic:
                     continue
                 out[a["cle"]] = {"ip": a["ip"], "nom": a["nom"], "type": a["role"] if a["role"] in ("box", "repeteur") else "appareil",
                                  "via": a.get("via"), "port": m.get("port") if m.get("methode") == "tcp" else None,
-                                 "veille": (a.get("lecteurs") or []) if est_tele(a) else [], "prive": prive(a), "absent": bool(a.get("absent"))}
+                                 "veille": (a.get("lecteurs") or []) if est_tele(a) else [], "prive": prive(a), "absent": bool(a.get("absent")),
+                                 "eco": est_eco(a)}
         out["internet"] = {"ip": INTERNET, "nom": "Internet (1.1.1.1)", "type": "internet", "via": None}
         return out
 
@@ -1928,6 +1976,9 @@ class Diagnostic:
                 if c.get("veille") and not st.get("v2"):   # 0.10.1 : les « coupures » d'une télé en veille, mesurées avant, effacées
                     st.clear()
                     st["v2"] = True
+                if c.get("eco") and not st.get("eco"):     # 0.12.5 : ampoule WiZ, les micro-« coupures » d'avant effacées
+                    oublier_courtes(st, ECO_SEUIL * PING_S)
+                    st["eco"] = True
                 st.update(nom=c["nom"], type=c["type"], via=c["via"], prive=c.get("prive", False))
                 if cle in eteints:
                     appliquer_veille(st, eteints[cle], t)
@@ -1936,9 +1987,10 @@ class Diagnostic:
                 rtt = res.get(c["ip"])
                 if rtt is not None:
                     self.vivants[c["ip"]] = t
-                ajouter_mesure(st, t, rtt)
+                seuil = ECO_SEUIL if c.get("eco") else 2
+                ajouter_mesure(st, t, rtt, seuil)
                 if c["type"] == "appareil" and c.get("via") and not c.get("prive"):
-                    compter_ap(st, t, c["via"], rtt, rtt is None and st.get("echecs") == 2)
+                    compter_ap(st, t, c["via"], rtt, rtt is None and st.get("echecs") == seuil)
             if any(c["type"] in ("box", "repeteur") and (self.mesures.get(k) or {}).get("echecs", 0) * PING_S >= REDECOUVERTE_APRES_S
                    for k, c in cib.items()) and t - self._redecouverte >= REDECOUVERTE_S:
                 self._redecouverte = t                    # répéteur redémarré à une autre adresse ? le retrouver vite
@@ -2041,6 +2093,8 @@ class Diagnostic:
                     return "absent"
                 if st.get("veille"):
                     return "télé éteinte (pas mesurée)"
+                if est_eco(a):
+                    return "économie d'énergie Wi-Fi : coupure comptée après 5 min sans réponse"
                 return f"TCP port {m['port']}" if m.get("methode") == "tcp" else None
             apps = [dict(a, mesure=mesure(a), stat=resume_stat(self.mesures[a["cle"]], t)) if a["cle"] in self.mesures
                     else dict(a, mesure=mesure(a)) for a in d["appareils"]]
