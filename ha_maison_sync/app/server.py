@@ -19,6 +19,48 @@ HERE = pathlib.Path(__file__).resolve().parent
 INGRESS_IP = "172.30.32.2"       # Supervisor : seule adresse autorisée à parler à l'add-on
 DEV = os.environ.get("HA_MAISON_DEV") == "1"
 LOCK = threading.Lock()
+EN_COURS = {}                    # opération qui tient LOCK : {"quoi": chemin, "depuis": horodatage} (21/12 : « opération en cours » sans dire laquelle)
+NOMS_OP = {"/api/export": "l'envoi vers GitHub", "/api/preview": "l'aperçu", "/api/apply": "l'application à HA",
+           "/api/rollback": "le retour en arrière", "/api/wire_preview": "l'aperçu du branchement", "/api/wire": "le branchement",
+           "/api/restart": "le redémarrage de HA", "/api/clean_preview": "l'analyse du nettoyage", "/api/clean_apply": "le nettoyage",
+           "/api/status": "la lecture de l'état (GitHub / HA)"}
+BLOQUEE_S = 15 * 60
+
+
+def prendre(quoi, journal=True, attendre_s=0):
+    """LOCK sans attendre (sauf `attendre_s` derrière une simple lecture de l'état, rafraîchie toutes les 2 min par
+    l'interface) ; retient quelle opération le tient et depuis quand."""
+    if not LOCK.acquire(blocking=False):
+        if not (attendre_s and EN_COURS.get("quoi") == "/api/status" and LOCK.acquire(timeout=attendre_s)):
+            return False
+    EN_COURS.update(quoi=quoi, depuis=time.time(), journal=journal)
+    if journal:
+        print(f"▶ {NOMS_OP.get(quoi, quoi)} : début", flush=True)
+    return True
+
+
+def rendre():
+    q, t, j = EN_COURS.get("quoi"), EN_COURS.get("depuis"), EN_COURS.get("journal")
+    EN_COURS.clear()
+    LOCK.release()
+    if j and q and t:
+        print(f"■ {NOMS_OP.get(q, q)} : fin en {round(time.time() - t)} s", flush=True)
+
+
+def occupe(maintenant=None):
+    """Message quand LOCK est pris : quelle opération, depuis combien de temps, et quoi faire si elle semble bloquée."""
+    q, t = EN_COURS.get("quoi"), EN_COURS.get("depuis")
+    if not q or not t:
+        return "Une opération est déjà en cours, réessaie dans un instant."
+    d = max(0, (maintenant or time.time()) - t)
+    duree = f"{int(d // 60)} min" if d >= 60 else "moins d'une minute"
+    m = f"Une opération est déjà en cours : {NOMS_OP.get(q, q)}, depuis {duree}."
+    if d >= BLOQUEE_S:
+        m += (" Elle semble bloquée : redémarre l'application (Paramètres → Modules complémentaires → HA-maison Sync → Redémarrer),"
+              " puis réessaie ; si ça recommence, copie la fin de son Journal.")
+    else:
+        m += " Réessaie dans un instant."
+    return m
 ACTIONS = {
     "/api/export": lambda body: sync.export(force=bool(body.get("force"))),
     "/api/preview": lambda body: sync.preview(),
@@ -176,12 +218,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
         elif u.path == "/api/status":
             refresh = parse_qs(u.query).get("refresh", ["0"])[0] == "1"
-            if not LOCK.acquire(blocking=False):
-                return self._json({"ok": False, "error": "Une opération est en cours…"}, 409)
+            if not prendre("/api/status", journal=False):
+                return self._json({"ok": False, "error": occupe(), "occupe": dict(EN_COURS)}, 409)
             try:
                 self._json({"ok": True, **sync.status(refresh)})
             finally:
-                LOCK.release()
+                rendre()
         else:
             self._json({"ok": False, "error": "Introuvable"}, 404)
 
@@ -205,8 +247,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 traceback.print_exc()
                 return self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
-        if not LOCK.acquire(blocking=False):
-            return self._json({"ok": False, "error": "Une opération est déjà en cours."}, 409)
+        if not prendre(path, attendre_s=90):
+            return self._json({"ok": False, "error": occupe(), "occupe": dict(EN_COURS)}, 409)
         try:
             self._json({"ok": True, **fn(body)})
         except sync.SyncError as e:
@@ -215,7 +257,7 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._json({"ok": False, "error": f"Erreur inattendue : {type(e).__name__}: {e}"})
         finally:
-            LOCK.release()
+            rendre()
 
 
 def serveur():

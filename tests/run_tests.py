@@ -1372,7 +1372,28 @@ ok(_h1[0]["ips"] == ["192.168.128.142"] and _h2[0]["ips"] == ["192.168.128.142"]
    and _h3 and _h3[0]["ips"] == ["192.168.128.142"] and _h4 == [] and not _memo,
    "0.12.5 : adresse d'un appareil de HA (capteur IP indisponible) gardée 24 h, puis oubliée")
 _cfgv = yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())
-ok(_cfgv["version"] == "0.12.5", "0.12.5 : version")
+ok(_cfgv["version"] == "0.12.6", "0.12.6 : version")
+
+# ───────── 0.12.6 : « opération en cours » dit laquelle, depuis quand, et quoi faire si elle est bloquée ─────────
+ok(server.prendre("/api/export", journal=False) and not server.prendre("/api/apply", journal=False)
+   and "l'envoi vers GitHub" in server.occupe() and "moins d'une minute" in server.occupe() and "bloquée" not in server.occupe(),
+   "0.12.6 : opération en cours nommée (l'envoi), depuis moins d'une minute")
+_m = server.occupe(server.EN_COURS["depuis"] + 20 * 60)
+ok("20 min" in _m and "Redémarrer" in _m, "0.12.6 : opération en cours depuis 20 min → redémarrer l'application conseillé")
+server.rendre()
+ok(not server.LOCK.locked() and not server.EN_COURS, "0.12.6 : verrou rendu, rien ne reste « en cours »")
+server.prendre("/api/status", journal=False)
+threading.Timer(0.3, server.rendre).start()
+_t = _time.time()
+ok(server.prendre("/api/export", journal=False, attendre_s=5) and _time.time() - _t < 4 and server.EN_COURS["quoi"] == "/api/export",
+   "0.12.6 : l'envoi attend la fin d'une simple lecture de l'état au lieu d'échouer")
+server.rendre()
+server.prendre("/api/apply", journal=False)
+_t = _time.time()
+ok(not server.prendre("/api/export", journal=False, attendre_s=5) and _time.time() - _t < 1,
+   "0.12.6 : derrière une vraie opération (application à HA), refus immédiat")
+server.rendre()
+
 
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)

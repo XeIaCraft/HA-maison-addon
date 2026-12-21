@@ -1,3 +1,7 @@
+## 0.12.6
+- **« Opération en cours »** dit maintenant laquelle (envoi, application à HA, lecture de l'état…) et depuis combien de temps ; au-delà de 15 min, il conseille de redémarrer l'application. Début et fin de chaque opération (avec sa durée) sont écrits dans le journal.
+- Un « Envoyer » qui tombe pendant la simple relecture de l'état (faite toutes les 2 min par l'interface) attend sa fin (au plus 90 s) au lieu d'échouer.
+
 ## 0.12.5
 - **Répéteur qui alterne entre deux adresses IP** (celui de la cuisine passe de l'une à l'autre à chaque reconnexion) : suivi d'une adresse à l'autre même quand la nouvelle était déjà connue, et son ancienne adresse (absente du balayage) ne lui est plus attribuée. Ses statistiques ne sont plus coupées en deux sous deux noms.
 - **Ampoules WiZ** : en économie d'énergie, elles ratent des pings sans décrocher (HA ne les voit jamais tomber) ; une coupure n'est comptée qu'après 5 min sans réponse, et leurs micro-« coupures » d'avant sont effacées.
