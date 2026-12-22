@@ -598,7 +598,7 @@ ok(_tx["appareils"]["Cuisine"]["Répéteur buanderie"]["pertes_pct"] == 10.0 and
    "réseau : pertes et coupures par appareil et par point d'accès (appareils personnels exclus)")
 _anT = {"points_acces": [{"nom": "Répéteur buanderie", "role": "repeteur", "ip": "192.168.1.11", "clients": ["x"], "stat": {"mesures": 5000, "pertes_pct": 0.0, "coupures": 0}},
                          {"nom": "Répéteur cuisine", "role": "repeteur", "ip": "192.168.1.10", "clients": ["x"], "stat": {"mesures": 5000, "pertes_pct": 0.0, "coupures": 0}}],
-        "appareils": [], "wifi": {}, "bilan_7j": {}, "par_point_d_acces": dict(_tx, points=dict(_tx["points"], **{"Répéteur buanderie": dict(_tx["points"]["Répéteur buanderie"], heures=8.0)}))}
+        "appareils": [{"nom": "Cuisine", "domaines": ["esphome"], "role": "appareil"}], "wifi": {}, "bilan_7j": {}, "par_point_d_acces": dict(_tx, points=dict(_tx["points"], **{"Répéteur buanderie": dict(_tx["points"]["Répéteur buanderie"], heures=8.0)}))}
 _recT = " ".join(r["texte"] for r in reseau.recommandations(_anT))
 ok("« Répéteur buanderie » répond lui-même sans faute mais perd ses appareils" in _recT and "impose-lui « Répéteur cuisine »" in _recT,
    "réseau : conclusions « répéteur qui perd ses appareils » et « imposer le bon point d'accès »")
@@ -1401,7 +1401,7 @@ server.rendre()
 
 
 # ───────── 0.12.7 : opérations en tâche de fond suivies par l'interface, durées des étapes, diagnostics bornés ─────────
-ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.9", "0.12.9 : version")
+ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.10", "0.12.10 : version")
 _vrai_export = server.ACTIONS["/api/export"]
 _feu = threading.Event()
 def _faux_export(body):
@@ -1531,7 +1531,7 @@ _fr = {"etat": "ok", "cameras": cameras.resoudre_hotes(_cf, lambda n: {}), "imag
 _vie = lambda ip: False
 # 1) la caméra répondait (MAC retenue), puis même MAC à une autre adresse : certain
 _r1, _m1 = cameras.analyser(_fr, {"192.168.128.50": "aa:bb:cc:00:00:01", "192.168.128.60": "aa:bb:cc:00:00:02"}, {}, 1000, moi="192.168.129.28",
-                            sonde_rtsp=lambda ip: False, sonde_vie=_vie)
+                            sonde_rtsp=lambda ip: False, sonde_vie=_vie, sonde_options=lambda ip: None)
 ok(_m1["camera_entree"]["mac"] == "aa:bb:cc:00:00:01" and _r1["cameras"][0]["joignable"] is True
    and "pas d'images" in _r1["cameras"][0]["etat"], "0.12.8 : caméra joignable sans images → signalée, MAC retenue")
 _r2, _m2 = cameras.analyser(_fr, {"192.168.129.12": "aa:bb:cc:00:00:01", "192.168.128.60": "aa:bb:cc:00:00:02"}, _m1, 2000, moi="192.168.129.28",
@@ -1581,6 +1581,94 @@ ok(_haf["Camera-Entree"]["ips"] == ["192.168.129.12"] and "frigate" in _haf["Cam
    "0.12.8 : caméra Frigate rattachée à sa propre adresse (diagnostic, carte, fiabilité)")
 _rec = reseau.recommandations({"cameras": _r2})
 ok(_rec and _rec[0]["niveau"] == "important" and "camera_entree" in _rec[0]["texte"], "0.12.8 : conclusion caméra en tête du diagnostic")
+
+# ───── 0.12.10 ─────
+# test de débit : fréquence réglée dans l'onglet Wi-Fi, prochain test d'après le DERNIER test (pas 15 min après chaque redémarrage)
+_dd = reseau.Diagnostic()
+_dd.choix = {"appareils": {}, "bssid": {}}
+_dd.etat = {"debit": [{"t": 10_000.0, "mbps": 89.0}]}
+_dd.debit_option, _dd.debit_h = 6, 6
+ok(_dd.prochain_debit(12_000.0) == 10_000.0 + 6 * 3600, "0.12.10 : prochain test de débit = dernier test + fréquence (redémarrage sans test)")
+ok(_dd.prochain_debit(10_000.0 + 7 * 3600) == 10_000.0 + 7 * 3600 + 900, "0.12.10 : test en retard → 15 min après le démarrage")
+_dd.etat = {}
+ok(_dd.prochain_debit(5000.0) == 5900.0, "0.12.10 : jamais testé → premier test 15 min après le démarrage")
+_dd._prochain = {"debit": 1}
+_rq = _dd.regler_debit({"heures": 72})
+ok(_dd.debit_h == 72 and _dd.choix["debit_h"] == 72 and "tous les 3 jours" in _rq["message"] and _dd.debit_heures() == 72,
+   "0.12.10 : fréquence réglée dans l'interface (gardée, l'emporte sur l'option)")
+ok("invalide" in _dd.regler_debit({"heures": 500})["message"] and "invalide" in _dd.regler_debit({"heures": "x"})["message"] and _dd.debit_h == 72,
+   "0.12.10 : fréquence hors bornes refusée")
+_rq0 = _dd.regler_debit({"heures": 0})
+ok(_dd.debit_h == 0 and _dd._prochain["debit"] == 0 and "coupé" in _rq0["message"], "0.12.10 : test automatique coupé (0)")
+ok(reseau.libelle_frequence(6) == "toutes les 6 h" and reseau.libelle_frequence(24) == "tous les jours" and reseau.libelle_frequence(168) == "tous les 7 jours",
+   "0.12.10 : libellés de fréquence")
+ok("/api/reseau/debit_frequence" in server.RESEAU, "0.12.10 : route de la fréquence du test de débit")
+ok("netDebitFreq" in (ROOT / "ha_maison_sync" / "app" / "index.html").read_text(), "0.12.10 : liste « Test automatique » dans l'onglet Wi-Fi")
+# MAC complète jamais exportée (22/12 : « c4:e9:84:…:c6 a changé d'adresse IP » en clair dans rapport.md)
+_anM = {"appareils": [], "points_acces": [], "evenements": [], "changements_ip": [[1000.0, "c4:e9:84:74:1b:c6", "192.168.128.158", "192.168.129.40"]],
+        "recommandations": [{"niveau": "conseil", "texte": "« C4:E9:84:74:1B:C6 » a changé d'adresse IP 1 fois"}]}
+_mM = reseau.masquer(_anM, "sel")
+ok("74:1b:c6" not in json.dumps(_mM).lower() and "c4:e9:84:" in json.dumps(_mM).lower() and "74:1b:c6" not in reseau.rapport_md(_mM).lower(),
+   "0.12.10 : MAC complète tronquée partout dans l'export (changements d'adresse, conclusions)")
+# appareil passé de la box (sa MAC = sa clé) à un répéteur qui remplace les MAC (clé ip:) → même historique
+_av = [{"cle": "aa:bb:cc:00:00:77", "ip": "192.168.128.77", "role": "appareil", "ha": False, "fixe": True, "nom": "esp-ebus"},
+       {"cle": "ip:192.168.128.30", "ip": "192.168.128.30", "role": "appareil", "ha": True, "nom": "Détecteur"}]
+_ap = [{"cle": "ip:192.168.128.77", "ip": "192.168.128.77", "role": "appareil", "ha": False, "fixe": True, "nom": "esp-eBus Adapter"},
+       {"cle": "ip:192.168.128.30", "ip": "192.168.128.30", "role": "appareil", "ha": True, "nom": "Détecteur"}]
+ok(reseau.bascules_cle(_av, _ap) == {"aa:bb:cc:00:00:77": "ip:192.168.128.77"}, "0.12.10 : appareil passé box → répéteur reconnu (même adresse)")
+ok(reseau.bascules_cle(_av, _av) == {} and reseau.bascules_cle(_av, [dict(_ap[0], domaines=["mobile_app"])]) == {},
+   "0.12.10 : rien sans changement de clé, jamais pour un téléphone")
+_fs = reseau.fusion_stats({"pannes": [[100.0, 200.0]], "seaux": [[0, 1]], "par_ap": [[0, "box", 10, 1, 1]]},
+                          {"pannes": [[300.0, None]], "seaux": [[3600, 2]], "par_ap": [[0, "rep", 5, 0, 0]], "echecs": 3})
+ok(_fs["pannes"] == [[100.0, 200.0], [300.0, None]] and len(_fs["par_ap"]) == 2 and _fs["echecs"] == 3, "0.12.10 : historiques fusionnés")
+# conseils : « impose-lui » seulement pour un ESPHome ; pas « maillon faible » ET « répond sans faute » pour le même répéteur
+_taux = {"appareils": {"Hotte": {"WA850RE": {"heures": 10, "pertes_pct": 7.0, "coupures": 5, "coupures_h": 0.5},
+                                 "BrosTrend": {"heures": 10, "pertes_pct": 0.1, "coupures": 0, "coupures_h": 0}},
+                       "Détecteur": {"WA850RE": {"heures": 10, "pertes_pct": 7.0, "coupures": 5, "coupures_h": 0.5},
+                                     "BrosTrend": {"heures": 10, "pertes_pct": 0.1, "coupures": 0, "coupures_h": 0}}},
+         "points": {"WA850RE": {"heures": 20, "pertes_pct": 7.0, "coupures": 10, "coupures_h": 0.5},
+                    "BrosTrend": {"heures": 20, "pertes_pct": 0.1, "coupures": 0, "coupures_h": 0}}}
+_recC = reseau.recommandations({"appareils": [{"nom": "Hotte", "domaines": ["tapo"], "role": "appareil"},
+                                              {"nom": "Détecteur", "domaines": ["esphome"], "role": "appareil"}],
+                                "points_acces": [{"nom": "WA850RE", "role": "repeteur", "clients": [1, 2], "stat": {"mesures": 100, "pertes_pct": 0.6, "coupures": 4}}],
+                                "par_point_d_acces": _taux})
+_tx = " ".join(r["texte"] for r in _recC)
+ok("« Hotte »" in _tx and "choisit seul" in _tx and "impose-lui « BrosTrend » (BSSID" in _tx
+   and not any("Hotte" in r["texte"] and "impose-lui" in r["texte"] for r in _recC), "0.12.10 : « impose-lui » réservé aux ESPHome")
+ok("maillon faible" in _tx and "répond lui-même sans faute" not in _tx, "0.12.10 : pas deux conclusions contradictoires pour un répéteur")
+ok(reseau.defaut_surveille({"role_auto": "appareil", "ha": True, "domaines": ["frigate"]}), "0.12.10 : caméras Frigate mesurées par défaut")
+# caméra joignable sans images : pourquoi ? (RTSP fermé / muet / répond) + journal de Frigate masqué
+_r5, _ = cameras.analyser(_fr, {"192.168.128.50": "aa:bb:cc:00:00:01", "192.168.128.60": "aa:bb:cc:00:00:02"}, {}, 5000,
+                          sonde_rtsp=lambda ip: False, sonde_vie=_vie, sonde_options=lambda ip: "fermé",
+                          journal=lambda nom, ips: ["frigate : camera_entree: Unable to read frames"])
+ok("FERMÉ" in _r5["cameras"][0]["etat"] and _r5["cameras"][0]["rtsp"] == "fermé" and _r5["cameras"][0]["journal"]
+   and any("journal" in x for x in cameras.rapport(_r5)), "0.12.10 : caméra sans images — port RTSP fermé, journal joint")
+_r6, _ = cameras.analyser(_fr, {"192.168.128.50": "aa:bb:cc:00:00:01", "192.168.128.60": "aa:bb:cc:00:00:02"}, {}, 5000,
+                          sonde_rtsp=lambda ip: False, sonde_vie=_vie, sonde_options=lambda ip: "répond", journal=lambda nom, ips: [])
+ok("serveur vidéo (RTSP) répond" in _r6["cameras"][0]["etat"] and "rtsp" not in _r6["cameras"][1], "0.12.10 : RTSP vivant → flux qui coupe ou identifiants")
+_ml = cameras.masquer_ligne("2026-12-22 go2rtc rtsp://admin:secretXYZ@192.168.129.151:554/stream1 tuya://moi%40mail.be:Pw0rd@x?password=abc moi@mail.be 00:11:22:33:44:55")
+ok("secretXYZ" not in _ml and "Pw0rd" not in _ml and "abc" not in _ml and "moi@mail.be" not in _ml and "33:44:55" not in _ml and "192.168.129.151" in _ml,
+   "0.12.10 : journal de Frigate masqué (identifiants, e-mail, MAC)")
+_jl = cameras.journal_camera("http://f", "camera_entree", ["192.168.128.50"],
+                             get_text=lambda u: {"lines": ["autre caméra ok", "[ERROR] camera_entree: rtsp://u:p@192.168.128.50/x 401 Unauthorized"]} if u.endswith("frigate") else {"lines": []})
+ok(_jl == ["frigate : [ERROR] camera_entree: rtsp://<masqué>@192.168.128.50/x 401 Unauthorized"], "0.12.10 : lignes du journal qui parlent de la caméra")
+import socket as _sockR  # noqa: E402
+_srvR = _sockR.socket(); _srvR.bind(("127.0.0.1", 0)); _srvR.listen(1); _port = _srvR.getsockname()[1]
+def _rtsp_srv():
+    c, _a = _srvR.accept(); c.recv(256); c.sendall(b"RTSP/1.0 401 Unauthorized\r\nCSeq: 1\r\n\r\n"); c.close()
+threading.Thread(target=_rtsp_srv, daemon=True).start()
+ok(cameras.options_rtsp("127.0.0.1", _port) == "répond", "0.12.10 : sonde RTSP (OPTIONS sans identifiant) → serveur vivant")
+_srvR.close()
+_s2 = _sockR.socket(); _s2.bind(("127.0.0.1", 0)); _p2 = _s2.getsockname()[1]; _s2.close()
+ok(cameras.options_rtsp("127.0.0.1", _p2) == "fermé", "0.12.10 : sonde RTSP → port fermé")
+# journal d'erreurs de HA : secours par le journal système (WebSocket) + raison exportée
+_sl = sync.lignes_system_log([{"name": "homeassistant.components.mqtt", "message": ["Déconnecté du broker"], "level": "WARNING",
+                               "source": ["components/mqtt/client.py", 512], "timestamp": 1797940000.0, "count": 3, "first_occurred": 1797930000.0,
+                               "exception": "Traceback…\nConnectionRefusedError: refusé"}])
+ok(len(_sl) == 2 and " WARNING [homeassistant.components.mqtt] (components/mqtt/client.py:512) Déconnecté du broker — 3 fois" in _sl[0]
+   and "ConnectionRefusedError" in _sl[1] and sync.LOG_LEVEL.match(_sl[0]), "0.12.10 : journal système de HA mis au format du journal")
+ok(sync.LOG_LEVEL_JOURNAL.search("déc. 22 14:01 homeassistant[61]: 2026-12-22 14:01:02.123 ERROR (MainThread) [x] y").group(1) == "ERROR",
+   "0.12.10 : lignes du journal préfixées (journald) reconnues")
 
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)

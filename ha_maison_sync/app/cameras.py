@@ -135,6 +135,57 @@ def repond(ip, timeout=0.7):
     return False
 
 
+def options_rtsp(ip, port=554, timeout=2.0):
+    """0.12.10 : le serveur RTSP de la caméra répond-il ? Requête OPTIONS SANS identifiant (rien n'est envoyé d'autre) →
+    "répond" (200 ou 401 : serveur vivant), "muet" (port ouvert, pas de réponse : caméra figée), "fermé", "injoignable"."""
+    try:
+        so = socket.create_connection((ip, int(port)), timeout=timeout)
+    except ConnectionRefusedError:
+        return "fermé"
+    except OSError:
+        return "injoignable"
+    try:
+        with so:
+            so.settimeout(timeout)
+            so.sendall(f"OPTIONS rtsp://{ip}:{port}/ RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: ha-maison-sync\r\n\r\n".encode())
+            rep = so.recv(256).decode("latin-1", "replace")
+    except OSError:
+        return "muet"                                  # connexion acceptée, aucune réponse : serveur figé
+    return "répond" if rep.startswith("RTSP/") else "muet"
+
+
+MASQUES = [
+    (re.compile(r"([a-z][a-z0-9+.-]*://)[^/\s@]*@", re.I), r"\1<masqué>@"),                       # identifiant:mot de passe@
+    (re.compile(r"((?:pass(?:word)?|pwd|user(?:name)?|token|key|secret|auth)[\w-]*=)[^&\s\"']+", re.I), r"\1<masqué>"),
+    (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "<email>"),
+    (re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b"), "<mac>"),
+    (re.compile(r"(tuya://)\S+", re.I), r"\1<masqué>"),
+]
+
+
+def masquer_ligne(ligne):
+    for rx, rep in MASQUES:
+        ligne = rx.sub(rep, ligne)
+    return ligne
+
+
+def journal_camera(url, nom, ips, get_text=None, n=8):
+    """0.12.10 : dernières lignes des journaux de Frigate et de go2rtc qui parlent de la caméra (son nom ou son adresse),
+    identifiants masqués → l'erreur réelle (« 401 Unauthorized », « Connection timed out », « No route to host »…)."""
+    get_text = get_text or (lambda u: _get_json(u, timeout=8))
+    out = []
+    for service in ("frigate", "go2rtc"):
+        try:
+            r = get_text(f"{url}/api/logs/{service}")
+        except Exception:  # noqa: BLE001 — journaux facultatifs (Frigate ancien)
+            continue
+        lignes = r.get("lines") if isinstance(r, dict) else r if isinstance(r, list) else str(r or "").splitlines()
+        cles = [nom] + [ip for ip in ips if ip]
+        sel = [str(x) for x in (lignes or [])[-2000:] if any(c in str(x) for c in cles)]
+        out += [f"{service} : " + masquer_ligne(x.strip())[:240] for x in sel[-n:]]
+    return out[-n:]
+
+
 def lire_frigate(cfg, resoudre=None, supervisor=None, get_json=None):
     """→ {"etat": "ok" | "absent" | "erreur …", "cameras": {...}, "images": {...}, "entree": id de l'intégration}.
     Nom d'hôte de Frigate pas résolu (add-on « ccab4aaf-frigate ») → adresse de l'add-on donnée par le Supervisor."""
@@ -166,7 +217,7 @@ def lire_frigate(cfg, resoudre=None, supervisor=None, get_json=None):
                 stats = get_json(u + "/api/stats")
             except Exception:  # noqa: BLE001
                 stats = {}
-            return {"etat": "ok", "cameras": cameras_frigate(conf), "images": images_par_s(stats), "entree": entree}
+            return {"etat": "ok", "cameras": cameras_frigate(conf), "images": images_par_s(stats), "entree": entree, "url": u}
         except Exception as e:  # noqa: BLE001
             err = f"{type(e).__name__}"
     return {"etat": f"injoignable ({err})", "cameras": {}, "images": {}, "entree": entree}
@@ -179,12 +230,14 @@ def resoudre_hotes(cams, resoudre):
     return {n: dict(c, ips=sorted({ips.get(h, h) for h in c["hotes"] if IPV4.match(ips.get(h, h))})) for n, c in cams.items()}
 
 
-def analyser(frig, arp, memo, t, moi=None, fab=None, sonde_rtsp=None, sonde_vie=None, parallele=None):
+def analyser(frig, arp, memo, t, moi=None, fab=None, sonde_rtsp=None, sonde_vie=None, parallele=None, sonde_options=None, journal=None):
     """État de chaque caméra + caméras RTSP du réseau inconnues de Frigate + changements d'adresse.
     `arp` = {ip: mac} du balayage ; `memo` = {caméra: {"ip", "mac", "t"}} (MAC de la caméra quand elle répondait,
     gardé sur le Pi seulement) → (résultat, memo mis à jour)."""
     sonde_rtsp = sonde_rtsp or (lambda ip: any(port_ouvert(ip, p) for p in PORTS_RTSP))
     sonde_vie = sonde_vie or repond
+    sonde_options = sonde_options or options_rtsp
+    journal = journal or (lambda nom, ips: journal_camera(frig["url"], nom, ips) if frig.get("url") else [])
     fab = fab or (lambda mac: None)
     memo = {k: dict(v) for k, v in (memo or {}).items() if isinstance(v, dict) and t - v.get("t", 0) < MEMO_S}
     par_mac = {}
@@ -212,7 +265,22 @@ def analyser(frig, arp, memo, t, moi=None, fab=None, sonde_rtsp=None, sonde_vie=
             if mac:
                 memo[nom] = {"ip": ip, "mac": mac, "t": t}
                 d["fabricant"] = fab(mac)
-            d["etat"] = "ok" if (img is None or img > 0.5) else "joignable mais pas d'images (flux RTSP refusé ou caméra figée)"
+            if img is None or img > 0.5:
+                d["etat"] = "ok"
+            else:
+                # 0.12.10 : pourquoi pas d'images ? (22/12 : caméra de l'entrée joignable, 0 image/s, cause inconnue)
+                rtsp = d["rtsp"] = sonde_options(ip) if "rtsp" in (c.get("schemas") or ["rtsp"]) else None
+                d["etat"] = {
+                    "répond": "joignable, son serveur vidéo (RTSP) répond, mais Frigate ne reçoit pas d'images : flux qui coupe "
+                              "(Wi-Fi trop faible pour la vidéo) ou identifiant / mot de passe du flux refusé — voir le journal",
+                    "muet": "joignable mais son serveur vidéo (RTSP) ne répond pas : caméra figée (la débrancher 30 s)",
+                    "fermé": "joignable mais son port vidéo (RTSP 554) est FERMÉ : flux RTSP désactivé dans l'appli de la caméra, "
+                             "ou caméra en train de redémarrer",
+                }.get(rtsp, "joignable mais pas d'images (flux refusé ou caméra figée)")
+                try:
+                    d["journal"] = journal(nom, c.get("ips") or [])
+                except Exception:  # noqa: BLE001
+                    d["journal"] = []
         else:
             nouv = [x for x in par_mac.get(m.get("mac"), []) if x not in c["ips"]] if m.get("mac") else []
             if len(nouv) == 1:
@@ -278,6 +346,7 @@ def rapport(res):
         img = "" if c.get("images_s") is None else f" · {c['images_s']} image(s)/s"
         adr = ", ".join(c.get("adresses") or c.get("nom_hote") or []) or "?"
         L.append(f"- {c['nom']} ({adr}{', via go2rtc' if c.get('go2rtc') else ''}{img}) : {c.get('etat')}")
+        L += [f"  - journal : {x}" for x in c.get("journal") or []]
     if res.get("rtsp_inconnues"):
         L.append("- Caméras RTSP inconnues de Frigate : " + ", ".join(f"{x['ip']} ({x.get('fabricant') or 'fabricant ?'})"
                                                                    for x in res["rtsp_inconnues"]))

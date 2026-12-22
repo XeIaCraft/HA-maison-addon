@@ -593,10 +593,16 @@ function netTop(r){
   const tx = r.par_point_d_acces || {}, txRows = [];
   Object.entries(tx.appareils || {}).sort().forEach(([n, par]) => Object.entries(par).sort().forEach(([ap, x]) => txRows.push([n, ap, x])));
   Object.entries(tx.points || {}).sort().forEach(([ap, x]) => txRows.push(['<b>tous</b>', ap, x]));
-  h += card('Débit et pertes par point d\'accès', (d.length ? '<ul class="rec">' + d.map(x => '<li><span>⚡</span><span>'+hhmm(x.t)+' : '+(x.mbps != null ? '<b>'+num(x.mbps)+' Mbit/s</b>'+(x.source ? ' <span class="mut small">('+esc(x.source)+')</span>' : '') : '<span class="ko">échec</span> '+esc(x.erreur || ''))+'</span></li>').join('') + '</ul>' : '<div class="mut">Pas encore de mesure de débit.</div>')
+  const da = r.debit_auto || {}, freqs = [[0, 'jamais'], [6, 'toutes les 6 h'], [12, 'toutes les 12 h'], [24, 'tous les jours'], [48, 'tous les 2 jours'], [72, 'tous les 3 jours'], [168, 'toutes les semaines']];
+  if (da.heures != null && !freqs.some(f => f[0] === da.heures)) freqs.push([da.heures, 'toutes les ' + da.heures + ' h']);
+  const freqSel = '<div class="row" style="margin-bottom:8px;gap:8px;align-items:center"><span>Test automatique :</span><select id="netDebitFreq">'
+    + freqs.map(f => '<option value="'+f[0]+'"'+(f[0] === da.heures ? ' selected' : '')+'>'+f[1]+'</option>').join('') + '</select>'
+    + '<span class="mut small">'+(da.heures ? 'prochain : '+(da.prochain ? hhmm(da.prochain) : '—') : 'le bouton « Tester le débit » marche toujours')+'</span></div>';
+  h += card('Débit et pertes par point d\'accès', freqSel + (d.length ? '<ul class="rec">' + d.map(x => '<li><span>⚡</span><span>'+hhmm(x.t)+' : '+(x.mbps != null ? '<b>'+num(x.mbps)+' Mbit/s</b>'+(x.source ? ' <span class="mut small">('+esc(x.source)+')</span>' : '') : '<span class="ko">échec</span> '+esc(x.erreur || ''))+'</span></li>').join('') + '</ul>' : '<div class="mut">Pas encore de mesure de débit.</div>')
      + (txRows.length ? '<details><summary>Pertes par point d\'accès (7 jours)</summary>' + tbl(['Appareil', 'Point d\'accès', 'Heures', 'Pertes', 'Coupures', 'Par heure'], txRows.map(([n, ap, x]) => '<tr><td>'+(n.startsWith('<b>') ? n : esc(n))+'</td><td>'+esc(ap)+'</td><td>'+num(x.heures)+'</td><td>'+pct(x.pertes_pct)+'</td><td>'+x.coupures+'</td><td>'+(x.coupures_h != null ? num(x.coupures_h) : '—')+'</td></tr>')) + '</details>' : '')
      + ((r.journal || []).length ? '<details><summary>Journal du diagnostic</summary><pre>'+esc(r.journal.join('\n'))+'</pre></details>' : ''));
   $('#netBody').className = 'grid2'; $('#netBody').innerHTML = h;
+  const fq = $('#netDebitFreq'); if (fq) fq.onchange = async () => { const r3 = await api('api/reseau/debit_frequence', {heures: Number(fq.value)}); $('#netHead').insertAdjacentHTML('afterbegin', '<span class="pill">'+esc(r3.message || r3.error || '')+'</span>'); setTimeout(() => netLoad(false), 800); };
   document.querySelectorAll('.netAp').forEach(s => s.onchange = async () => {
     const r2 = await api('api/reseau/choix', {bssid: {[s.dataset.b]: {ap: s.value}}});
     if(!r2.ok) alert(r2.error); netLoad(false);

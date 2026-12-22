@@ -152,6 +152,7 @@ ACTIONS = {
 RESEAU = {
     "/api/reseau/analyser": lambda body: reseau.DIAG.lancer("analyser"),
     "/api/reseau/debit": lambda body: reseau.DIAG.lancer("debit"),
+    "/api/reseau/debit_frequence": lambda body: reseau.DIAG.regler_debit(body),
     "/api/reseau/choix": lambda body: reseau.DIAG.enregistrer_choix(body),
     "/api/zigbee/carte": lambda body: zigbee.ZB.demander_carte(),
     "/api/fiabilite/calculer": lambda body: fiabilite.FIAB.lancer(),

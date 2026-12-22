@@ -1,3 +1,18 @@
+## 0.12.10
+- **Fréquence du test de débit réglable dans l'onglet Wi-Fi** : liste « Test automatique » sur la carte « Débit » (jamais, 6 h, 12 h, 1, 2 ou 3 jours, une semaine). Elle l'emporte sur l'option `reseau_test_debit_heures` de la configuration. Le prochain test part du **dernier test fait** : redémarrer ou mettre à jour l'application n'en relance plus un 15 min après (le 22/12 : 4 tests en 7 h à cause des mises à jour).
+- **Caméra joignable sans images : la cause est cherchée.** Le port vidéo (RTSP 554) est-il fermé ? Le serveur vidéo répond-il ? La question est posée sans identifiant, rien d'autre n'est envoyé. Les dernières lignes des journaux de Frigate et de go2rtc qui parlent de la caméra sont jointes, identifiants, e-mails et MAC masqués (onglet Réseau, `rapport.md`). Les caméras Frigate sont maintenant mesurées par défaut (ping toutes les 15 s).
+- **Une MAC complète n'est plus jamais exportée.** Le 22/12, « … a changé d'adresse IP » donnait en clair dans `rapport.md` la MAC d'un répéteur qui n'avait pas encore de nom. Toutes les MAC restées dans un texte sont maintenant tronquées. Le répéteur garde aussi son nom (UPnP, page web) quand il change d'adresse.
+- Appareil qui passe de la box à un répéteur (ou l'inverse) : **un seul historique**. Le 22/12, l'adaptateur eBUS apparaissait deux fois (« esp-ebus » et « esp-eBus Adapter »).
+- Appareils d'un répéteur qui change d'adresse : plus de « appareils de ip:… ralentis ensemble ».
+- Conclusions plus justes :
+  - « impose-lui tel point d'accès » seulement pour un ESPHome (BSSID dans son firmware). Une prise Tapo, l'adaptateur eBUS ou une télé choisissent seuls : le conseil devient de rapprocher l'appareil ou d'éloigner le mauvais point d'accès ;
+  - plus de « maillon faible » ET « répond lui-même sans faute » pour le même répéteur.
+- **Journal d'erreurs de HA exporté de nouveau** (`exports/logs/errors.log`). Il n'avait jamais été exporté sous HA OS (pas de `home-assistant.log`, journaux du Supervisor refusés). Ajouts :
+  - demande explicite au format texte ;
+  - lignes préfixées par journald reconnues ;
+  - en dernier recours, le journal système de HA (Paramètres → Système → Journaux), par le WebSocket ;
+  - s'il reste introuvable, la raison est écrite dans le fichier.
+
 ## 0.12.9
 - **Onglets Réseau et Carte de nouveau fonctionnels** (erreur « '<' not supported between instances of 'NoneType' and 'float' »). Quand deux appareils commençaient une coupure à la même mesure, l'un revenu et l'autre toujours absent (la caméra de l'entrée, suivie depuis la 0.12.8), le tri des coupures plantait. L'analyse du réseau échouait alors entièrement : onglets Réseau et Carte en erreur, `diagnostic.json`, `carte.json` et la section réseau de `rapport.md` plus exportés (rapport : « Pas encore d'analyse »).
 

@@ -248,13 +248,15 @@ def sanitize_configuration(text):
 
 
 # ───────────────────────── API Supervisor / Core ─────────────────────────
-def _call(url, method="GET", body=None, timeout=60, raw=False):
+def _call(url, method="GET", body=None, timeout=60, raw=False, accept=None):
     tok = os.environ.get("SUPERVISOR_TOKEN")
     if not tok:
         return None
     data = json.dumps(body if body is not None else {}).encode() if method != "GET" else None
-    req = urllib.request.Request(url, data=data, method=method,
-                                 headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
+    headers = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+    if accept:
+        headers["Accept"] = accept
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             txt = r.read().decode(errors="replace")
@@ -440,6 +442,7 @@ REGISTRY_KEEP = {
 HELPER_STORES = ["input_boolean", "input_select", "input_number", "input_text", "input_datetime", "input_button",
                  "counter", "timer", "schedule"]
 LOG_LEVEL = re.compile(r"^\d{4}-\d\d-\d\d[ T][\d:.]+\s+(\w+)")
+LOG_LEVEL_JOURNAL = re.compile(r"\d{4}-\d\d-\d\d[ T][\d:.]+\s+(ERROR|WARNING|CRITICAL|INFO|DEBUG)\b")  # ligne préfixée (journald)
 REDACT = [
     (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "<ip>"),
     (re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b"), "<mac>"),
@@ -527,6 +530,24 @@ def redact(line):
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
+def lignes_system_log(entrees):
+    """Entrées de system_log/list (WebSocket de HA) → lignes au format du journal (date niveau [module] message)."""
+    out = []
+    for e in sorted((x for x in entrees if isinstance(x, dict)), key=lambda x: x.get("timestamp") or 0):
+        quand = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e.get("timestamp") or 0))
+        msg = e.get("message")
+        msg = " | ".join(str(m) for m in msg) if isinstance(msg, list) else str(msg or "")
+        src = e.get("source")
+        ou = f" ({src[0]}:{src[1]})" if isinstance(src, list) and len(src) == 2 else ""
+        n = e.get("count") or 1
+        fois = f" — {n} fois depuis le {time.strftime('%d/%m %H:%M', time.localtime(e.get('first_occurred') or 0))}" if n > 1 else ""
+        out.append(f"{quand} {str(e.get('level') or 'ERROR').upper()} [{e.get('name') or '?'}]{ou} {msg}{fois}")
+        exc = str(e.get("exception") or "").strip().splitlines()
+        if exc:
+            out.append("    " + exc[-1][:300])
+    return out
+
+
 def collect_errors(cfg, max_lines=400, why=None):
     """Erreurs/avertissements récents. `why` (liste) reçoit la raison quand le journal est introuvable."""
     why = why if why is not None else []
@@ -542,7 +563,7 @@ def collect_errors(cfg, max_lines=400, why=None):
             why.append(f"home-assistant.log illisible ({e})")
     if not text:
         for url in ("http://supervisor/core/logs/latest", "http://supervisor/core/logs", "http://supervisor/core/logs/boots/0"):
-            r = _call(url, raw=True, timeout=30)
+            r = _call(url, raw=True, timeout=30, accept="text/plain")
             if r is None:
                 why.append("pas de jeton Supervisor")
                 break
@@ -551,11 +572,22 @@ def collect_errors(cfg, max_lines=400, why=None):
                 break
             why.append(f"{url.rsplit('/', 2)[-2] + '/' + url.rsplit('/', 1)[-1]} : HTTP {r['status']}")
     if not text:
+        # 0.12.10 : dernier recours = journal système de HA (page Paramètres → Système → Journaux), par le WebSocket. Le journal
+        # d'erreurs n'avait JAMAIS été exporté sur la maison (pas de home-assistant.log sous HA OS, journaux du Supervisor refusés).
+        try:
+            ws = HAWebSocket(timeout=20)
+            try:
+                text = "\n".join(lignes_system_log(ws.call(type="system_log/list") or []))
+            finally:
+                ws.close()
+        except Exception as e:  # noqa: BLE001
+            why.append(f"system_log : {e}")
+    if not text:
         return None
     keep, on = [], False
     for line in text.splitlines()[-4000:]:
         line = ANSI.sub("", line)
-        m = LOG_LEVEL.match(line)
+        m = LOG_LEVEL.match(line) or LOG_LEVEL_JOURNAL.search(line[:120])
         if m:
             on = m.group(1) in ("ERROR", "WARNING", "CRITICAL")
         if on:
@@ -605,6 +637,9 @@ def export_full(cfg, ex, log, skipped):
     errs = collect_errors(cfg, why=why)
     if errs is None:
         parts.append("journal d'erreurs INDISPONIBLE (" + ("; ".join(why) or "aucune source") + ")")
+        (ex / "logs").mkdir(exist_ok=True)                 # 0.12.10 : la raison est exportée (avant : seulement à l'écran)
+        (ex / "logs" / "errors.log").write_text("# Journal d'erreurs indisponible : " + ("; ".join(why) or "aucune source")
+                                                + "\n", encoding="utf-8")
     else:
         (ex / "logs").mkdir(exist_ok=True)
         (ex / "logs" / "errors.log").write_text(errs, encoding="utf-8")

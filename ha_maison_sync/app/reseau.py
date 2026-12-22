@@ -598,6 +598,15 @@ def choisir_port(ip, ports=PORTS_TCP, essais=3, sonde=sonder_tcp):
     return None
 
 
+def libelle_frequence(h):
+    """6 → « toutes les 6 h », 72 → « tous les 3 jours »."""
+    if not h:
+        return "jamais"
+    if h % 24 == 0:
+        return "tous les jours" if h == 24 else f"tous les {h // 24} jours"
+    return f"toutes les {h} h"
+
+
 def test_debit(sources=DEBIT_SOURCES, octets=DEBIT_OCTETS, limite_s=DEBIT_S, ouvrir=None):
     """Débit internet du Pi (par câble) : s'il est bon quand la télé rame, c'est le Wi-Fi ; sinon la box / l'opérateur.
     Plusieurs sources : la suivante si l'une refuse (Cloudflare a déjà répondu 403)."""
@@ -1163,6 +1172,33 @@ def deplacements(avant, apres, arp_avant=None):
     return out
 
 
+def bascules_cle(avant, apres):
+    """0.12.10 : appareil (hors HA, pas personnel) passé de la box — sa vraie MAC est sa clé — à un répéteur qui remplace les
+    MAC — clé « ip:… » — ou l'inverse : même adresse IP, ancienne clé disparue → {ancienne clé: nouvelle clé}.
+    22/12 : l'adaptateur eBUS coupé en deux (« esp-ebus » sur la box, « esp-eBus Adapter » derrière le répéteur de la buanderie)."""
+    def simple(a):
+        return a.get("role") == "appareil" and not a.get("ha") and not prive(a) and not a.get("virtuel") and a.get("ip")
+    cles_apres = {a["cle"] for a in apres}
+    par_ip = {a["ip"]: a for a in avant if simple(a)}
+    out = {}
+    for a in apres:
+        v = par_ip.get(a.get("ip"))
+        if (v and simple(a) and v["cle"] != a["cle"] and v["cle"] not in cles_apres
+                and str(v["cle"]).startswith("ip:") != str(a["cle"]).startswith("ip:")):
+            out[v["cle"]] = a["cle"]
+    return out
+
+
+def fusion_stats(vieux, neuf):
+    """Historique d'un appareil sous deux clés → un seul (coupures, temps de réponse, pertes par point d'accès)."""
+    if not neuf:
+        return vieux
+    out = dict(neuf)
+    for champ in ("pannes", "seaux", "par_ap"):
+        out[champ] = sorted((vieux.get(champ) or []) + (neuf.get(champ) or []), key=lambda x: x[0])
+    return out
+
+
 def defaut_surveille(a):
     """Suivis par défaut : box, répéteurs, et les appareils fixes connus de HA (pas les téléphones : leur présence est privée)."""
     if a["role_auto"] in ("box", "repeteur"):
@@ -1173,7 +1209,8 @@ def defaut_surveille(a):
     if a.get("fixe"):
         return True
     return bool(a.get("ha")) and bool(dom & {"esphome", "mqtt", "tplink", "wiz", "cast", "samsungtv", "tapo_control", "shelly",
-                                              "tuya", "ipp", "dlna_dmr", "sonos", "hue", "onvif", "reolink", "yeelight", "broadlink"})
+                                              "tuya", "ipp", "dlna_dmr", "sonos", "hue", "onvif", "reolink", "yeelight", "broadlink",
+                                              "frigate", "generic"})   # 0.12.10 : caméras (22/12 : celle de l'entrée pas mesurée)
 
 
 # ───────────────────────── statistiques et événements ─────────────────────────
@@ -1543,11 +1580,13 @@ def recommandations(an):
         dire("conseil", f"« {nom} » a changé d'adresse IP {len(lst)} fois en 7 jours (dernière : {_heure(lst[-1][0])}, {lst[-1][2]} → "
              f"{lst[-1][3]}) : il a sans doute redémarré (coupure de courant, surchauffe dans un placard, plantage) ; ses appareils "
              "décrochent alors 1 à 2 min. S'il recommence, vérifie qu'il ne chauffe pas et débranche-le 30 s.")
+    faibles = set()
     for p in reps:
         st = p.get("stat") or {}
         n_cli = len(p.get("clients") or [])
         ev = (bilan.get("repeteurs") or {}).get(p["nom"], 0)
         if (st.get("pertes_pct") or 0) >= 1 or (st.get("coupures") or 0) >= 3 or ev >= 3:
+            faibles.add(p["nom"])
             dire("important", f"« {p['nom']} » est un maillon faible : {fr(st.get('pertes_pct'))} % de pertes et {st.get('coupures', 0)} "
                  f"coupure(s) en 24 h, {ev} coupure(s) avec ses appareils en 7 jours ({n_cli} appareil(s) passent par lui). Le relier à la "
                  "box par câble (mode « point d'accès ») ou le sortir du placard, à mi-chemin de la box, supprimerait le saut Wi-Fi "
@@ -1560,8 +1599,8 @@ def recommandations(an):
     for p in reps:                                  # répéteur qui répond bien mais perd ses appareils
         x, st = tp.get(p["nom"]), p.get("stat") or {}
         autres = [v for k, v in tp.items() if k != p["nom"] and v.get("heures", 0) >= 6]
-        if not x or x["heures"] < 6 or not st.get("mesures") or (st.get("pertes_pct") or 0) >= 1:
-            continue
+        if not x or x["heures"] < 6 or not st.get("mesures") or (st.get("pertes_pct") or 0) >= 1 or p["nom"] in faibles:
+            continue                                # 0.12.10 : déjà « maillon faible » → pas « répond sans faute » en même temps
         ref = min(autres, key=lambda v: v["pertes_pct"] or 0) if autres else None
         mauvais = (x["pertes_pct"] or 0) >= 2 or (x["coupures_h"] or 0) >= 1
         if mauvais and (ref is None or (x["pertes_pct"] or 0) >= 3 * max(ref["pertes_pct"] or 0, 0.3)):
@@ -1576,9 +1615,15 @@ def recommandations(an):
             continue
         pire, meilleur = max(ok_.items(), key=lambda kv: kv[1]["pertes_pct"] or 0), min(ok_.items(), key=lambda kv: kv[1]["pertes_pct"] or 0)
         if (pire[1]["pertes_pct"] or 0) >= 2 and (pire[1]["pertes_pct"] or 0) >= 3 * max(meilleur[1]["pertes_pct"] or 0, 0.3):
-            dire("conseil", f"« {nom} » perd {fr(pire[1]['pertes_pct'])} % des mesures sur « {pire[0]} » ({fr(pire[1]['heures'])} h) contre "
-                 f"{fr(meilleur[1]['pertes_pct'])} % sur « {meilleur[0]} » ({fr(meilleur[1]['heures'])} h) : impose-lui « {meilleur[0]} » "
-                 "(pour un ESPHome : BSSID dans son firmware, itinérance automatique coupée).")
+            # 0.12.10 : seul un ESPHome peut se voir IMPOSER un point d'accès (BSSID dans son firmware) ; une prise Tapo,
+            # l'adaptateur eBUS, une télé… choisissent seuls (22/12 : « impose-lui » conseillé pour la hotte et l'adaptateur eBUS).
+            esph = any("esphome" in (a.get("domaines") or []) for a in apps if a.get("nom") == nom)
+            debut = (f"« {nom} » perd {fr(pire[1]['pertes_pct'])} % des mesures sur « {pire[0]} » ({fr(pire[1]['heures'])} h) contre "
+                     f"{fr(meilleur[1]['pertes_pct'])} % sur « {meilleur[0]} » ({fr(meilleur[1]['heures'])} h)")
+            dire("conseil", debut + (f" : impose-lui « {meilleur[0]} » (BSSID dans son firmware ESPHome, itinérance automatique coupée)."
+                                     if esph else
+                                     " : il choisit seul son point d'accès (pas réglable sur ce type d'appareil) ; le rapprocher de "
+                                     f"« {meilleur[0]} », ou éloigner « {pire[0]} », l'y aidera."))
     for a in apps:
         if a.get("mesure") == "impossible":
             dire("info", f"« {a['nom']} » ne répond ni au ping ni en TCP alors qu'il est sur le réseau : il n'est pas mesuré "
@@ -1674,6 +1719,7 @@ class Diagnostic:
         self._fil = None
         self._prochain = {}
         self.debit_h = 6
+        self.debit_option = 6
         self.veille = {}                 # {media_player: (état, depuis)} des télés suivies
         self.vivants = {}                # {ip: dernière réponse à nos mesures}
         self._veille_t = 0
@@ -1686,10 +1732,10 @@ class Diagnostic:
         if self._fil and self._fil.is_alive():
             return
         now = time.time()
-        self.debit_h = int(debit_heures or 0)
+        self.debit_option = int(debit_heures or 0)
+        self.debit_h = self.debit_heures()
         self.actif = True
-        self._prochain = {"decouverte": now + 20, "scan": now + 60, "sauve": now + SAUVE_S,
-                          "debit": now + 900 if self.debit_h else 0}
+        self._prochain = {"decouverte": now + 20, "scan": now + 60, "sauve": now + SAUVE_S, "debit": self.prochain_debit(now)}
         self._fil = threading.Thread(target=self._boucle, name="reseau", daemon=True)
         self._fil.start()
         self.noter("Diagnostic réseau démarré (mesure : " + self.sonde.methode + ").")
@@ -1876,7 +1922,15 @@ class Diagnostic:
             migre = False
             for k, k2 in depl.items():
                 a = next((x for x in anciens if x["cle"] == k), {})
-                e.setdefault("changements_ip", []).append([t, a.get("nom") or k, k[3:], k2[3:]])
+                nom = a.get("nom") or k
+                if norm_mac(nom) or nom.startswith("ip:"):          # nom de secours (MAC / adresse) : celui du changement précédent
+                    nom = next((c[1] for c in reversed(e.get("changements_ip", [])) if c[3] == k[3:] and not norm_mac(c[1])),
+                               None) or ("répéteur " + (a.get("fabricant") or "") if a.get("role") == "repeteur" else "box").strip()
+                e.setdefault("changements_ip", []).append([t, nom, k[3:], k2[3:]])
+                for champ in ("ssdp", "pages", "dns"):              # 0.12.10 : son nom UPnP / sa page / son nom DNS le suivent
+                    m = e.get(champ)
+                    if isinstance(m, dict) and k[3:] in m and k2[3:] not in m:
+                        m[k2[3:]] = m.pop(k[3:])
                 if k in ch and k2 not in ch:                       # nom / rôle choisis : suivent le répéteur
                     ch[k2] = ch.pop(k)
                     migre = True
@@ -1891,11 +1945,32 @@ class Diagnostic:
             for st in self.mesures.values():                       # pertes par point d'accès : nouvelle clé
                 for x in st.get("par_ap") or []:
                     x[1] = depl.get(x[1], x[1])
+                if st.get("via") in depl:                          # 0.12.10 : sinon « appareils de ip:… » dans la saturation
+                    st["via"] = depl[st["via"]]
             if migre:
                 _ecrire(DIR / "choix.json", self.choix, indent=1)
                 res = calcul()
             self.noter("Adresse IP changée : " + ", ".join(f"{k[3:]} → {v[3:]}" for k, v in depl.items()) + " (redémarrage ?)")
         e["changements_ip"] = [c for c in e.get("changements_ip", []) if c[0] > time.time() - GARDE_S][-30:]
+        bas = bascules_cle(anciens, res["appareils"])
+        if bas:                                       # appareil passé box ↔ répéteur : son historique et son nom le suivent
+            ch = self.choix.setdefault("appareils", {})
+            migre = False
+            for k, k2 in bas.items():
+                if k in ch and k2 not in ch:
+                    ch[k2] = ch.pop(k)
+                    migre = True
+                st = self.mesures.pop(k, None)
+                if st is not None:
+                    p = st.get("pannes") or []
+                    if p and p[-1][1] is None:
+                        p[-1][1] = st.get("dernier") or time.time()
+                    self.mesures[k2] = fusion_stats(st, self.mesures.get(k2))
+            if migre:
+                _ecrire(DIR / "choix.json", self.choix, indent=1)
+                res = calcul()
+            self.noter("Appareil passé de la box à un répéteur (ou l'inverse), historique gardé : "
+                       + ", ".join(next((a["nom"] for a in res["appareils"] if a["cle"] == k2), k2) for k2 in bas.values()))
         avant = {a["cle"]: a.get("via") for a in anciens}
         for a in res["appareils"]:                    # appareil passé de la box à un répéteur (ou l'inverse) — pas les téléphones
             if not prive(a) and avant.get(a["cle"]) and a.get("via") and avant[a["cle"]] != a["via"] and depl.get(avant[a["cle"]]) != a["via"]:
@@ -2030,6 +2105,35 @@ class Diagnostic:
                 v["pannes"] = [p for p in v.get("pannes", []) if p[1] >= t - GARDE_S]
                 if not v["pannes"] and not any(x[0] > t - GARDE_SEAUX_S for x in v.get("seaux", [])):
                     del self.mesures[cle]
+
+    # — test de débit automatique (0.12.10) : fréquence réglée dans l'onglet Wi-Fi (sinon l'option de l'add-on) ; le prochain
+    #   test part du DERNIER test enregistré : un redémarrage de l'add-on n'en relance plus un 15 min après (22/12 : 4 tests en
+    #   7 h à cause des mises à jour, alors que la fréquence voulue était de quelques jours).
+    def debit_heures(self):
+        h = (self.choix or {}).get("debit_h")
+        return int(h) if isinstance(h, int) and 0 <= h <= 168 else int(getattr(self, "debit_option", 6) or 0)
+
+    def prochain_debit(self, now):
+        if not self.debit_h:
+            return 0
+        der = max((x.get("t") or 0 for x in self.etat.get("debit") or []), default=0)
+        return max(now + 900, der + self.debit_h * 3600) if der else now + 900
+
+    def regler_debit(self, corps):
+        try:
+            h = int(corps.get("heures"))
+        except (TypeError, ValueError):
+            return {"message": "Fréquence invalide."}
+        if not 0 <= h <= 168:
+            return {"message": "Fréquence invalide (0 à 168 h)."}
+        with self.verrou:
+            self.choix["debit_h"] = h
+            _ecrire(DIR / "choix.json", self.choix, indent=1)
+            self.debit_h = h
+            self._prochain["debit"] = self.prochain_debit(time.time())
+        if not h:
+            return {"message": "Test de débit automatique coupé (le bouton « Tester le débit » marche toujours)."}
+        return {"message": f"Test de débit : {libelle_frequence(h)} (prochain : {_heure(self._prochain['debit'])})."}
 
     def mesurer_debit(self):
         r = test_debit()
@@ -2174,6 +2278,8 @@ class Diagnostic:
                                  "clients": {p["nom"]: len(p.get("clients") or []) for p in d["points_acces"]}},
                   "box_internet": e.get("box_internet"),
                   "box_reconnexions": e.get("box_reconnexions", []), "debit": e.get("debit", [])[-20:], "journal": self.journal[:15],
+                  "debit_auto": {"heures": self.debit_h, "prochain": self._prochain.get("debit") or None,
+                                 "source": "interface" if isinstance((self.choix or {}).get("debit_h"), int) else "configuration"},
                   "cameras": e.get("cameras")}
         an["recommandations"] = recommandations(an)
         return an
@@ -2192,6 +2298,9 @@ class Diagnostic:
         log(f"🌐 Diagnostic réseau exporté : {len(out['appareils'])} appareil(s) détaillé(s), {len(out['points_acces'])} point(s) "
             f"d'accès, {len(out['recommandations'])} conclusion(s).")
         return out
+
+
+MAC_TEXTE = re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:])")
 
 
 def masquer(an, sel):
@@ -2231,10 +2340,21 @@ def masquer(an, sel):
                quoi="Appareil personnel seul" if x["nature"] == "seul" and x["appareils"][0] in caches else x["quoi"])
           for x in an.get("evenements", [])]
     w = dict(an.get("wifi") or {}, maison=bss((an.get("wifi") or {}).get("maison")))
-    return dict(an, appareils=details, appareils_personnels_par_point_d_acces=autres, points_acces=pa, evenements=ev, wifi=w,
-                ssid_maison="(maison)" if an.get("ssid_maison") else None, bssid_sans_appareil=bss(an.get("bssid_sans_appareil")),
-                changements_canal=[[c[0], mac(c[1]), c[2], c[3]] for c in an.get("changements_canal", [])],
-                changements_ap=[[c[0], c[1], cle(c[2]), cle(c[3])] for c in an.get("changements_ap", [])], journal=[])
+    out = dict(an, appareils=details, appareils_personnels_par_point_d_acces=autres, points_acces=pa, evenements=ev, wifi=w,
+               ssid_maison="(maison)" if an.get("ssid_maison") else None, bssid_sans_appareil=bss(an.get("bssid_sans_appareil")),
+               changements_canal=[[c[0], mac(c[1]), c[2], c[3]] for c in an.get("changements_canal", [])],
+               changements_ap=[[c[0], c[1], cle(c[2]), cle(c[3])] for c in an.get("changements_ap", [])], journal=[])
+    # 0.12.10 : filet de sécurité — une MAC COMPLÈTE restée dans un texte (nom de secours d'un répéteur, conclusion…) est
+    # tronquée partout (22/12 : « c4:e9:84:…:c6 a changé d'adresse IP » en clair dans rapport.md).
+    def net(o):
+        if isinstance(o, str):
+            return MAC_TEXTE.sub(lambda m: mac(m.group(0)), o)
+        if isinstance(o, list):
+            return [net(x) for x in o]
+        if isinstance(o, dict):
+            return {(net(k) if isinstance(k, str) else k): net(v) for k, v in o.items()}
+        return o
+    return net(out)
 
 
 def rapport_md(an):
