@@ -1394,7 +1394,7 @@ server.rendre()
 
 
 # ───────── 0.12.7 : opérations en tâche de fond suivies par l'interface, durées des étapes, diagnostics bornés ─────────
-ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.7", "0.12.7 : version")
+ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.8", "0.12.8 : version")
 _vrai_export = server.ACTIONS["/api/export"]
 _feu = threading.Event()
 def _faux_export(body):
