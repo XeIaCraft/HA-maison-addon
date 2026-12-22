@@ -35,6 +35,8 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
+import cameras  # noqa: E402 — module voisin (caméras de Frigate)
+
 DATA = pathlib.Path(os.environ.get("HA_MAISON_DATA", "/data"))
 DIR = DATA / "reseau"
 PING_S = 15                 # mesure continue
@@ -798,9 +800,11 @@ def entrees_appareil(d):
     return e
 
 
-def appareils_ha(cfg, etats, hotes=None, casts=None):
+def appareils_ha(cfg, etats, hotes=None, casts=None, cams=None):
     """Appareils connus de HA : nom, fabricant, modèle, vraies MAC, IP, point d'accès (BSSID) et signal s'ils les donnent.
-    `hotes` = {entry_id: (ip, domaine)} (noms d'hôtes déjà résolus) ; `casts` = {uuid: ip} (Chromecast / Google Home, mDNS)."""
+    `hotes` = {entry_id: (ip, domaine)} (noms d'hôtes déjà résolus) ; `casts` = {uuid: ip} (Chromecast / Google Home, mDNS) ;
+    `cams` = {caméra Frigate: ip} (0.12.8 : lue dans la config de Frigate ; sans elle, les caméras Frigate n'avaient que
+    l'adresse du serveur Frigate et manquaient au diagnostic)."""
     if cfg is None:
         return []
     st = cfg / ".storage"
@@ -815,6 +819,13 @@ def appareils_ha(cfg, etats, hotes=None, casts=None):
                                "modele": d.get("model"), "macs": sorted({m for t, v in (d.get("connections") or [])
                                                                           if t == "mac" for m in [norm_mac(v)] if m}),
                                "ips": set(), "domaines": set(), "entrees": entrees_appareil(d), "bssid": None, "rssi": None, "lecteurs": []}
+        for ident in d.get("identifiers") or []:
+            if isinstance(ident, (list, tuple)) and len(ident) == 2 and ident[0] == "frigate":
+                ip_cam = (cams or {}).get(str(ident[1]).split(":", 1)[-1])
+                if ip_cam and IPV4_RE.match(ip_cam):
+                    par_id[d.get("id")].update(cam_ip=ip_cam, entrees=set())     # pas l'adresse du serveur Frigate
+                    par_id[d.get("id")]["ips"].add(ip_cam)
+                    par_id[d.get("id")]["domaines"].add("frigate")
         uid = uuid_cast(d)
         if uid and (casts or {}).get(uid) and IPV4_RE.match(casts[uid]):
             par_id[d.get("id")]["ips"].add(casts[uid])
@@ -852,6 +863,7 @@ def appareils_ha(cfg, etats, hotes=None, casts=None):
         if d["ips"] or d["macs"]:
             d["ips"], d["domaines"], d["lecteurs"] = sorted(d["ips"]), sorted(x for x in d["domaines"] if x), sorted(d["lecteurs"])
             del d["entrees"]
+            d.pop("cam_ip", None)
             out.append(d)
     return out
 
@@ -1639,7 +1651,8 @@ def recommandations(an):
         dire("info", "Test de débit impossible (" + str(an["debit"][-1].get("erreur") or "?")[:120] + ").")
     ordre = {"important": 0, "conseil": 1, "info": 2}
     rec.sort(key=lambda r: ordre[r["niveau"]])
-    return rec
+    cam = [{"niveau": n, "texte": t} for n, t in cameras.conclusions(an.get("cameras")) if not any(r["texte"] == t for r in rec)]
+    return [r for r in cam if r["niveau"] == "important"] + rec + [r for r in cam if r["niveau"] != "important"]
 
 
 # ───────────────────────── le service (fil de fond) ─────────────────────────
@@ -1742,7 +1755,16 @@ class Diagnostic:
         hotes = hotes_entrees(cfg)
         a_resoudre = {h for h, _ in hotes.values() if not IPV4_RE.match(h)}
         ha_ips = resoudre(a_resoudre) if a_resoudre else {}
-        ha = appareils_ha(cfg, etats, {k: (ha_ips.get(h, h), dom) for k, (h, dom) in hotes.items()})
+        try:
+            frig = cameras.lire_frigate(cfg, supervisor=_supervisor)
+            frig["cameras"] = cameras.resoudre_hotes(frig["cameras"], resoudre)
+            with self.verrou:
+                memo = self.etat.get("cameras_memo")
+            cam_res, memo = cameras.analyser(frig, brut, memo, time.time(), moi=net.get("ip"), fab=self.fab.nom, parallele=_en_parallele)
+        except Exception as e:  # noqa: BLE001 — facultatif
+            cam_res, memo = {"frigate": f"erreur ({type(e).__name__})", "cameras": [], "rtsp_inconnues": []}, None
+        cam_ips = cameras.ips_par_camera(cam_res)
+        ha = appareils_ha(cfg, etats, {k: (ha_ips.get(h, h), dom) for k, (h, dom) in hotes.items()}, cams=cam_ips)
         ssids_ha = sorted({str(s.get("state")) for s in etats if s.get("entity_id", "").startswith("sensor.")
                            and re.search(r"ssid|wifi_connection", s.get("entity_id", ""))
                            and str(s.get("state")) not in ("unknown", "unavailable", "", "<not connected>")})
@@ -1761,6 +1783,9 @@ class Diagnostic:
                     self.etat["box_reconnexions"] = (self.etat.get("box_reconnexions", []) + [now - box_igd["depuis_s"]])[-30:]
             if box_igd:
                 self.etat["box_internet"] = dict(box_igd, t=now)
+            self.etat.update(cameras=cam_res, cameras_ips=cam_ips)
+            if memo is not None:
+                self.etat["cameras_memo"] = memo          # MAC des caméras : gardées sur le Pi (etat.json), jamais exportées
             self.etat.update(reseau=net, arp=arp, vus=vus, absents=absents, dns=dns, pages=pages, ha=ha, ha_ips=ha_ips, ssids_ha=ssids_ha,
                              zigbee=canal_zigbee(cfg), decouverte=now,
                              ssdp={ip: dict({k: v for k, v in d.items() if k != "services"}, wan=any("WAN" in s["type"] for s in d["services"]))
@@ -1932,7 +1957,7 @@ class Diagnostic:
             if etats and cfg:
                 ips = self.etat.get("ha_ips") or {}
                 hotes = {k: (ips.get(h, h), dom) for k, (h, dom) in hotes_entrees(cfg).items()}
-                ha_l = appareils_ha(cfg, etats, hotes, self.etat.get("casts")) or self.etat.get("ha") or []
+                ha_l = appareils_ha(cfg, etats, hotes, self.etat.get("casts"), self.etat.get("cameras_ips")) or self.etat.get("ha") or []
                 self.etat["ha"] = garder_ips(ha_l, self.etat.setdefault("ha_vus", {}), time.time())
             if self.etat.get("arp"):
                 self._deduire()
@@ -2145,7 +2170,8 @@ class Diagnostic:
                                  "occupation_erreur": e.get("survey_erreur"),
                                  "clients": {p["nom"]: len(p.get("clients") or []) for p in d["points_acces"]}},
                   "box_internet": e.get("box_internet"),
-                  "box_reconnexions": e.get("box_reconnexions", []), "debit": e.get("debit", [])[-20:], "journal": self.journal[:15]}
+                  "box_reconnexions": e.get("box_reconnexions", []), "debit": e.get("debit", [])[-20:], "journal": self.journal[:15],
+                  "cameras": e.get("cameras")}
         an["recommandations"] = recommandations(an)
         return an
 
@@ -2280,6 +2306,7 @@ def rapport_md(an):
         L += ["", "Débit internet (Pi, câble, Mbit/s) : " + ", ".join(f"{_heure(d['t'])} " + (fr(d["mbps"]) + (f" ({d['source']})" if d.get("source") else "") if d.get("mbps") is not None
                                                                                             else "échec (" + str(d.get("erreur"))[:80] + ")")
                                                                      for d in an["debit"][-10:])]
+    L += cameras.rapport(an.get("cameras"))
     return "\n".join(L) + "\n"
 
 

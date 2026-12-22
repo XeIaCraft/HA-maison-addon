@@ -46,6 +46,8 @@ Onglet « Wi-Fi » : l'application surveille la box, les répéteurs, les appare
    - **pertes par point d'accès** : pour les appareils qui donnent leur point d'accès à HA (ESPHome…), où ils décrochent selon le répéteur utilisé.
 4. **Débit** : mesuré par câble sur le Pi. Bon débit pendant que la télé rame = problème de Wi-Fi (ou de la télé), pas d'internet.
 
+**Caméras de Frigate** (0.12.8) : l'adresse attendue de chaque caméra est lue dans Frigate (API interne, lecture seule ; seule l'adresse de l'appareil est gardée, jamais celle du flux). Une caméra qui ne répond plus est cherchée sur le réseau : par sa MAC, retenue quand elle répondait, ou parmi les caméras RTSP inconnues de Frigate. Si elle a changé d'adresse, corrige-la dans la config de Frigate et rends-la **fixe** (réservation DHCP dans la box ou IP fixe dans l'appli de la caméra).
+
 Chromecast et Google Home : HA ne garde pas leur adresse ; l'application la demande au réseau (mDNS `_googlecast._tcp`, toutes les 15 min) et les relie à l'appareil de HA par leur identifiant. Un équipement fixe que HA ne connaît pas comme appareil (adaptateur eBUS, reconnu à son nom) est suivi et détaillé comme un appareil de HA.
 
 Rien ne sort de la maison sauf : la liste des fabricants (IEEE, une fois par mois), le fichier de test de débit (Cloudflare, sinon OVH ou Hetzner) et, à « Envoyer », `exports/reseau/` (MAC tronquées + empreinte, aucun nom de réseau, téléphones et appareils inconnus seulement comptés).

@@ -551,6 +551,17 @@ function netTop(r){
   const pa = (r.points_acces || []).map(p => '<tr><td><b>'+esc(p.nom)+'</b><div class="mut small">'+esc(ROLE_NOM[p.role] || p.role)+(p.traduit_mac ? ' · remplace les MAC' : '')+'</div></td><td>'+esc(p.ip || '—')+'</td><td>'
      + ((p.bssids || []).map(x => esc(x.bande+' · c.'+(x.canal ?? '?')+' · '+(x.dbm ?? '?')+' dBm'+(x.autre_reseau ? ' (autre réseau)' : ''))).join('<br>') || '—')+'</td><td>'+(p.clients || []).length+'</td>'+statCells(p.stat)+'</tr>');
   h += card('Box et répéteurs', pa.length ? tbl(['Nom', 'IP', 'Wi-Fi vu par le Pi', 'Appareils', 'Pertes 24 h', 'Latence', 'Coupures 24 h'], pa) : '<div class="mut">Aucun pour l\'instant.</div>');
+  const cm = r.cameras || null;
+  if(cm && ((cm.cameras || []).length || cm.frigate !== 'absent')){
+    const lc = (cm.cameras || []).map(c => '<tr class="'+(c.etat === 'ok' || c.active === false ? '' : c.nouvelle_adresse || c.joignable === false ? 'bad' : 'meh')+'"><td><b>'+esc(c.nom)+'</b>'
+      + (c.go2rtc ? '<div class="mut small">via go2rtc</div>' : '')+'</td><td>'+esc((c.adresses || []).join(', ') || (c.nom_hote || []).join(', ') || '?')
+      + (c.nouvelle_adresse ? '<div class="ko small">→ '+esc(c.nouvelle_adresse)+'</div>' : '')+'</td><td>'+(c.images_s == null ? '—' : num(c.images_s))+'</td><td>'
+      + esc(c.active === false ? 'désactivée dans Frigate' : c.etat || '?')+'</td></tr>');
+    const inc = (cm.rtsp_inconnues || []).map(x => '<span class="pill">📷 '+esc(x.ip)+(x.fabricant ? ' · '+esc(x.fabricant) : '')+'</span>').join('');
+    h += card('Caméras (Frigate)', '<div class="mut small">Frigate : '+esc(cm.frigate || '?')+' · adresse attendue lue dans sa config, MAC retenue quand la caméra répond</div>'
+      + (lc.length ? tbl(['Caméra', 'Adresse', 'Images / s', 'État'], lc) : '')
+      + (inc ? '<div style="margin-top:6px"><span class="mut small">Caméras RTSP du réseau inconnues de Frigate : </span>'+inc+'</div>' : ''));
+  }
   const ev = (r.evenements || []).slice().reverse();
   const reps = Object.entries(b.repeteurs || {}).map(([k, v]) => '<span class="pill">📡 '+esc(k)+' : '+v+'</span>').join('');
   h += card('Coupures des 7 derniers jours ('+ev.length+')', '<div><span class="pill">📦 box : '+(b.box || 0)+'</span><span class="pill">🌍 internet : '+(b.internet || 0)

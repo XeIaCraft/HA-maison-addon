@@ -1462,6 +1462,10 @@ for _ in range(50):
 ok(_j["id"] == _r5["job"]["id"] and _j["ok"] is False and "git push" in _j["erreur"] and _j["lignes"] == ["début"] and not server.LOCK.locked(),
    "0.12.7 : envoi en échec : erreur et journal rendus, verrou libéré")
 _r6 = _post5("api/export", {})                                          # ancienne interface (sans suivi) : toujours servie
+for _ in range(20):                                                     # verrou rendu juste APRÈS la réponse (course de quelques ms)
+    if not server.LOCK.locked():
+        break
+    _time.sleep(0.1)
 ok(not _r6["ok"] and "git push" in _r6["error"] and not server.LOCK.locked(), "0.12.7 : appel direct (sans suivi) toujours accepté")
 server.ACTIONS["/api/export"] = _vrai_export
 _srv5.shutdown()
@@ -1500,6 +1504,76 @@ _rapM.complet = _vrai_complet
 server.reseau.DIAG, server.charge.CH = _sauv
 _e = sync.Etapes(); _e.durees = [["a", 1.0], ["git", 42.0], ["b", 7.3]]
 ok(_e.resume().startswith("⏱ Durée") and "git 42 s, b 7 s" in _e.resume(), "0.12.7 : résumé des durées (étapes les plus longues)")
+
+# ═══ 0.12.8 : caméras de Frigate (adresse attendue, changement d'adresse, RTSP du réseau) ═══
+import cameras  # noqa: E402
+ok(cameras.hote_de("rtsp://admin:p/a@ss@192.168.128.50:554/stream1") == ("rtsp", "192.168.128.50")
+   and cameras.hote_de("ffmpeg:rtsp://u:p@cam.local/x#video=h264") == ("rtsp", "cam.local")
+   and cameras.hote_de("exec:ffmpeg -i rtsp://10.0.0.5/live -c copy") == ("rtsp", "10.0.0.5")
+   and cameras.hote_de("camera_entree") is None, "0.12.8 : hôte d'un flux (identifiants et chemin jamais gardés)")
+_conf = {"cameras": {"camera_entree": {"ffmpeg": {"inputs": [{"path": "rtsp://127.0.0.1:8554/camera_entree?video=copy"}]}},
+                     "terrasse": {"ffmpeg": {"inputs": [{"path": "rtsp://*:*@192.168.128.60:554/h264"}]}},
+                     "vieille": {"enabled": False, "ffmpeg": {"inputs": [{"path": "rtsp://192.168.128.70/x"}]}}},
+         "go2rtc": {"streams": {"camera_entree": ["rtsp://admin:secretXYZ@192.168.128.50:554/stream1", "ffmpeg:camera_entree#audio=opus"]}}}
+_cf = cameras.cameras_frigate(_conf)
+ok(_cf["camera_entree"]["hotes"] == ["192.168.128.50"] and _cf["camera_entree"]["go2rtc"] and _cf["terrasse"]["hotes"] == ["192.168.128.60"]
+   and _cf["vieille"]["active"] is False and "secretXYZ" not in json.dumps(_cf), "0.12.8 : caméras de Frigate, flux go2rtc suivis, sans mot de passe")
+ok(cameras.images_par_s({"cameras": {"camera_entree": {"camera_fps": 0.0}, "terrasse": {"camera_fps": 4.96}}}) == {"camera_entree": 0.0, "terrasse": 5.0},
+   "0.12.8 : images reçues par caméra (stats de Frigate)")
+_fr = {"etat": "ok", "cameras": cameras.resoudre_hotes(_cf, lambda n: {}), "images": {"camera_entree": 0.0, "terrasse": 5.0}}
+_vie = lambda ip: False
+# 1) la caméra répondait (MAC retenue), puis même MAC à une autre adresse : certain
+_r1, _m1 = cameras.analyser(_fr, {"192.168.128.50": "aa:bb:cc:00:00:01", "192.168.128.60": "aa:bb:cc:00:00:02"}, {}, 1000, moi="192.168.129.28",
+                            sonde_rtsp=lambda ip: False, sonde_vie=_vie)
+ok(_m1["camera_entree"]["mac"] == "aa:bb:cc:00:00:01" and _r1["cameras"][0]["joignable"] is True
+   and "pas d'images" in _r1["cameras"][0]["etat"], "0.12.8 : caméra joignable sans images → signalée, MAC retenue")
+_r2, _m2 = cameras.analyser(_fr, {"192.168.129.12": "aa:bb:cc:00:00:01", "192.168.128.60": "aa:bb:cc:00:00:02"}, _m1, 2000, moi="192.168.129.28",
+                            sonde_rtsp=lambda ip: ip == "192.168.129.12", sonde_vie=_vie)
+_c2 = _r2["cameras"][0]
+ok(_c2["nouvelle_adresse"] == "192.168.129.12" and _c2["preuve"].startswith("même MAC") and "192.168.128.50 → 192.168.129.12" in _c2["etat"]
+   and cameras.ips_par_camera(_r2)["camera_entree"] == "192.168.129.12", "0.12.8 : changement d'adresse prouvé par la MAC")
+_cc = cameras.conclusions(_r2)
+ok(_cc and _cc[0][0] == "important" and "FIXE" in _cc[0][1] and not any("terrasse" in t for _, t in _cc),
+   "0.12.8 : conclusion « corriger Frigate + adresse fixe », rien pour la caméra qui va bien")
+# 2) pas de MAC connue : une seule caméra RTSP inconnue de Frigate → probable
+_r3, _ = cameras.analyser(_fr, {"192.168.129.12": "aa:bb:cc:00:00:09", "192.168.128.60": "aa:bb:cc:00:00:02", "192.168.129.28": "dd:dd:dd:00:00:00"},
+                          {}, 3000, moi="192.168.129.28", sonde_rtsp=lambda ip: ip in ("192.168.129.12", "192.168.129.28"), sonde_vie=_vie,
+                          fab=lambda m: "TP-Link" if m and m.startswith("aa") else None)
+ok(_r3["cameras"][0].get("nouvelle_adresse") == "192.168.129.12" and "probable" in _r3["cameras"][0]["preuve"]
+   and _r3["rtsp_inconnues"] == [{"ip": "192.168.129.12", "fabricant": "TP-Link"}] and "camera_entree" not in cameras.ips_par_camera(_r3) or
+   cameras.ips_par_camera(_r3)["camera_entree"] == "192.168.128.50", "0.12.8 : seule caméra RTSP inconnue = sans doute elle (le Pi lui-même exclu)")
+# 3) rien sur le réseau
+_r4, _ = cameras.analyser(_fr, {"192.168.128.60": "aa:bb:cc:00:00:02"}, {}, 4000, sonde_rtsp=lambda ip: False, sonde_vie=_vie)
+ok("aucune autre caméra" in _r4["cameras"][0]["etat"] and _r4["cameras"][1]["etat"] == "ok", "0.12.8 : caméra absente du réseau (éteinte, figée)")
+ok(any("Caméras (Frigate)" in x for x in cameras.rapport(_r2)) and any("A CHANGÉ" in x for x in cameras.rapport(_r2)), "0.12.8 : section du rapport")
+# 4) lecture de Frigate : nom d'hôte de l'add-on injoignable → adresse donnée par le Supervisor
+_cfgf = _pl.Path(_tf.mkdtemp()); (_cfgf / ".storage").mkdir()
+(_cfgf / ".storage" / "core.config_entries").write_text(json.dumps({"data": {"entries": [
+    {"entry_id": "EF", "domain": "frigate", "data": {"url": "http://ccab4aaf-frigate:5000"}}]}}))
+_vus_url = []
+def _gj(u, timeout=8):
+    _vus_url.append(u)
+    if "ccab4aaf-frigate" in u:
+        raise OSError("nom inconnu")
+    return _conf if u.endswith("/api/config") else {"cameras": {"camera_entree": {"camera_fps": 0}}}
+def _sup(u, *a, **k):
+    if u.endswith("/addons"):
+        return {"status": 200, "json": {"data": {"addons": [{"slug": "ccab4aaf_frigate", "state": "started"}]}}}
+    return {"status": 200, "json": {"data": {"ip_address": "172.30.33.5"}}}
+_lf = cameras.lire_frigate(_cfgf, supervisor=_sup, get_json=_gj)
+ok(_lf["etat"] == "ok" and _lf["entree"] == "EF" and "http://172.30.33.5:5000/api/config" in _vus_url and _lf["images"]["camera_entree"] == 0.0,
+   "0.12.8 : Frigate lu par son API (adresse de l'add-on si son nom ne se résout pas)")
+ok(cameras.lire_frigate(None)["etat"] == "absent", "0.12.8 : pas de Frigate → rien")
+# 5) appareils de HA : la caméra Frigate prend SON adresse (plus celle du serveur Frigate)
+(_cfgf / ".storage" / "core.device_registry").write_text(json.dumps({"data": {"devices": [
+    {"id": "dcam", "name": "Camera-Entree", "identifiers": [["frigate", "EF:camera_entree"]], "config_entries": ["EF"]},
+    {"id": "dsrv", "name": "Frigate", "identifiers": [["frigate", "EF"]], "config_entries": ["EF"]}]}}))
+(_cfgf / ".storage" / "core.entity_registry").write_text(json.dumps({"data": {"entities": []}}))
+_haf = {d["nom"]: d for d in reseau.appareils_ha(_cfgf, [], {"EF": ("172.30.33.5", "frigate")}, cams={"camera_entree": "192.168.129.12"})}
+ok(_haf["Camera-Entree"]["ips"] == ["192.168.129.12"] and "frigate" in _haf["Camera-Entree"]["domaines"] and _haf["Frigate"]["ips"] == ["172.30.33.5"],
+   "0.12.8 : caméra Frigate rattachée à sa propre adresse (diagnostic, carte, fiabilité)")
+_rec = reseau.recommandations({"cameras": _r2})
+ok(_rec and _rec[0]["niveau"] == "important" and "camera_entree" in _rec[0]["texte"], "0.12.8 : conclusion caméra en tête du diagnostic")
 
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)

@@ -1,3 +1,11 @@
+## 0.12.8
+- **Caméras de Frigate suivies par le diagnostic réseau.** L'application lit dans Frigate (son API interne, en lecture seule) l'adresse que Frigate attend pour chaque caméra, y compris derrière go2rtc, et le nombre d'images reçues. Elle ne garde que l'adresse IP ou le nom de l'appareil : jamais l'adresse complète du flux (qui peut contenir un identifiant ou un mot de passe).
+  - Caméra qui **ne répond plus** à son adresse : l'application cherche où elle est passée. Elle la retrouve par sa MAC, retenue quand la caméra répondait (certain), sinon par les autres caméras RTSP du réseau inconnues de Frigate (probable). Exemple : « A CHANGÉ D'ADRESSE : 192.168.x.a → 192.168.x.b ».
+  - Caméra **joignable mais sans images** : signalée (flux refusé ou caméra figée).
+  - Nouvelle carte « Caméras (Frigate) » dans l'onglet Réseau, conclusion en tête de la vue d'ensemble, section dans `rapport.md` et `cameras` dans `diagnostic.json`.
+  - Les caméras Frigate prennent **leur propre adresse** dans le diagnostic (avant, celle du serveur Frigate) : elles sont mesurées, placées sur la carte et comptées dans la fiabilité.
+- Test de l'envoi en échec rendu fiable : il ne dépend plus du moment exact où le verrou est rendu.
+
 ## 0.12.7
 - **Fin du blocage « une opération est déjà en cours »** à chaque « Envoyer ». L'envoi gardait la page en attente pendant toute sa durée. Si elle abandonnait (téléphone en veille, page rechargée, délai d'Ingress), l'envoi continuait en arrière-plan sans plus rien montrer, et chaque nouveau clic était refusé. Désormais :
   - l'envoi (comme l'application, le retour arrière…) tourne **en tâche de fond** et s'affiche **en direct** : étape en cours, durée, journal ;
