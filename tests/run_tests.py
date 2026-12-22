@@ -1162,6 +1162,13 @@ ok(_evip and _evip[0]["changement_ip"] and "autre adresse IP" in _evip[0]["quoi"
 _rcip = reseau.recommandations({"changements_ip": [[1000.0, "WA850RE", "192.168.128.157", "192.168.129.40"]], "points_acces": [], "appareils": [],
                                  "wifi": {}, "internet": {}, "bilan_7j": {}, "evenements": []})
 ok(any("changé d'adresse IP 1 fois" in r["texte"] for r in _rcip), "0.12 : conclusion « a changé d'adresse IP (redémarré ?) »")
+# 0.12.9 : deux coupures commencées à la même mesure, l'une finie, l'autre en cours (caméra muette) → plus de TypeError
+_ev9 = reseau.evenements({"cam": {"pannes": [[1000.0, None]]}, "hotte": {"pannes": [[1000.0, 1300.0]]}, "tele": {"pannes": [[1000.0, None]]}},
+                         {"cam": {"nom": "Camera-Entree", "type": "appareil", "via": "box"},
+                          "hotte": {"nom": "Hotte", "type": "appareil", "via": "rep"},
+                          "tele": {"nom": "Télé", "type": "appareil", "via": "box"}}, 5000)
+ok(len(_ev9) == 1 and _ev9[0]["fin"] is None and sorted(_ev9[0]["cles"]) == ["cam", "hotte", "tele"],
+   "0.12.9 : coupures de même début (une finie, une en cours) regroupées sans erreur")
 
 # ───────── 0.12 : charge du Pi, tension du secteur, saturation Wi-Fi / Zigbee, carte ─────────
 import charge, carte, rapport as _rap, urllib  # noqa: E402
@@ -1394,7 +1401,7 @@ server.rendre()
 
 
 # ───────── 0.12.7 : opérations en tâche de fond suivies par l'interface, durées des étapes, diagnostics bornés ─────────
-ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.8", "0.12.8 : version")
+ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.9", "0.12.9 : version")
 _vrai_export = server.ACTIONS["/api/export"]
 _feu = threading.Event()
 def _faux_export(body):

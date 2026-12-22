@@ -1,3 +1,6 @@
+## 0.12.9
+- **Onglets Réseau et Carte de nouveau fonctionnels** (erreur « '<' not supported between instances of 'NoneType' and 'float' »). Quand deux appareils commençaient une coupure à la même mesure, l'un revenu et l'autre toujours absent (la caméra de l'entrée, suivie depuis la 0.12.8), le tri des coupures plantait. L'analyse du réseau échouait alors entièrement : onglets Réseau et Carte en erreur, `diagnostic.json`, `carte.json` et la section réseau de `rapport.md` plus exportés (rapport : « Pas encore d'analyse »).
+
 ## 0.12.8
 - **Caméras de Frigate suivies par le diagnostic réseau.** L'application lit dans Frigate (son API interne, en lecture seule) l'adresse que Frigate attend pour chaque caméra, y compris derrière go2rtc, et le nombre d'images reçues. Elle ne garde que l'adresse IP ou le nom de l'appareil : jamais l'adresse complète du flux (qui peut contenir un identifiant ou un mot de passe).
   - Caméra qui **ne répond plus** à son adresse : l'application cherche où elle est passée. Elle la retrouve par sa MAC, retenue quand la caméra répondait (certain), sinon par les autres caméras RTSP du réseau inconnues de Frigate (probable). Exemple : « A CHANGÉ D'ADRESSE : 192.168.x.a → 192.168.x.b ».

@@ -19,6 +19,7 @@ import hashlib
 import html
 import ipaddress
 import json
+import math
 import os
 import pathlib
 import re
@@ -1276,8 +1277,10 @@ def resume_stat(stat, t, duree=86400):
 
 def evenements(mesures, cibles, t, duree=GARDE_S):
     """Regroupe les coupures commencées ensemble et dit d'où elles viennent."""
-    tout = sorted((p[0], p[1], cle, len(p) > 2 and p[2] == "ip") for cle, st in mesures.items() for p in st.get("pannes", [])
-                  if (p[1] or t) >= t - duree)
+    # 0.12.9 : clé de tri sans None — deux coupures commencées à la même mesure (même seconde), l'une finie et l'autre
+    # encore en cours (caméra muette suivie depuis la 0.12.8), comparaient None et un nombre → TypeError, analyse et carte en panne.
+    tout = sorted(((p[0], p[1], cle, len(p) > 2 and p[2] == "ip") for cle, st in mesures.items() for p in st.get("pannes", [])
+                   if (p[1] or t) >= t - duree), key=lambda x: (x[0], math.inf if x[1] is None else x[1], x[2]))
     groupes = []
     for p in tout:
         if groupes and p[0] - groupes[-1][0][0] <= GROUPE_S:
