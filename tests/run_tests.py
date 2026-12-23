@@ -1401,7 +1401,7 @@ server.rendre()
 
 
 # ───────── 0.12.7 : opérations en tâche de fond suivies par l'interface, durées des étapes, diagnostics bornés ─────────
-ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.10", "0.12.10 : version")
+ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.11", "0.12.11 : version")
 _vrai_export = server.ACTIONS["/api/export"]
 _feu = threading.Event()
 def _faux_export(body):
@@ -1669,6 +1669,50 @@ ok(len(_sl) == 2 and " WARNING [homeassistant.components.mqtt] (components/mqtt/
    and "ConnectionRefusedError" in _sl[1] and sync.LOG_LEVEL.match(_sl[0]), "0.12.10 : journal système de HA mis au format du journal")
 ok(sync.LOG_LEVEL_JOURNAL.search("déc. 22 14:01 homeassistant[61]: 2026-12-22 14:01:02.123 ERROR (MainThread) [x] y").group(1) == "ERROR",
    "0.12.10 : lignes du journal préfixées (journald) reconnues")
+
+# ───── 0.12.11 ─────
+# fiabilité : capteur « Connecté à Home Assistant » d'un ESPHome (« off » = déconnecté, jamais « indisponible »)
+ok(fiabilite.est_statut({"entity_id": "binary_sensor.badge_connecte", "platform": "esphome", "original_device_class": "connectivity"})
+   and not fiabilite.est_statut({"entity_id": "binary_sensor.porte", "platform": "zha", "original_device_class": "connectivity"}),
+   "0.12.11 : capteur de connexion ESPHome reconnu")
+ok(fiabilite.episodes([("off", 100.0), ("on", 400.0), ("unavailable", 500.0), ("on", 600.0), ("off", 900.0)], 0, 1000, "on", bas=("unavailable", "off"))
+   == [[100.0, 400.0], [500.0, 600.0], [900.0, None]] and fiabilite.episodes([("off", 100.0), ("on", 400.0)], 0, 1000, "on") == [],
+   "0.12.11 : « off » compté comme coupure pour le capteur de connexion seulement")
+_cfS = _pl.Path(_tf.mkdtemp()); (_cfS / ".storage").mkdir()
+(_cfS / ".storage" / "core.config_entries").write_text(json.dumps({"data": {"entries": [{"entry_id": "E", "domain": "esphome"}]}}))
+(_cfS / ".storage" / "core.device_registry").write_text(json.dumps({"data": {"devices": [{"id": "b", "name": "Badge entrée", "primary_config_entry": "E"}]}}))
+(_cfS / ".storage" / "core.entity_registry").write_text(json.dumps({"data": {"entities": [
+    {"entity_id": "sensor.badge_signal", "device_id": "b", "entity_category": "diagnostic", "platform": "esphome"},
+    {"entity_id": "binary_sensor.badge_connecte", "device_id": "b", "entity_category": "diagnostic", "platform": "esphome", "original_device_class": "connectivity"},
+    {"entity_id": "sensor.badge_api", "device_id": "b", "entity_category": "diagnostic", "platform": "esphome"}]}}))
+_infS = fiabilite.appareils(_cfS)
+ok(_infS["b"]["entites"] == ["binary_sensor.badge_connecte"] and _infS["b"]["statut"], "0.12.11 : ESPHome suivi par son seul capteur de connexion")
+# rapport : série de coupures du même appareil réunie
+_evS = [{"debut": 1000.0 + i * 120, "duree_s": 45, "quoi": "Appareil seul : Badge", "appareils": ["Badge"]} for i in range(30)] \
+     + [{"debut": 9000.0, "duree_s": 300, "quoi": "Wi-Fi général", "appareils": ["Hotte", "Télé"]},
+        {"debut": 20000.0, "duree_s": 60, "quoi": "Appareil seul : Badge", "appareils": ["Badge"]}]
+_lc = reseau.lignes_coupures(_evS)
+ok(len(_lc) == 3 and "30 coupures (22 min au total)" in _lc[0] and "Wi-Fi général" in _lc[1] and "1.0 min" in _lc[2],
+   "0.12.11 : série de coupures du même appareil sur une seule ligne")
+# changements d'adresse : un répéteur = un groupe, nommé d'après le répéteur d'aujourd'hui
+_gc = reseau.groupes_changements_ip([[1.0, "TP-LINK WA850RE", "192.168.129.40", "192.168.128.157"], [2.0, "TP-LINK WA850RE", "192.168.128.157", "192.168.128.158"],
+                                     [3.0, "c4:e9:84:…#f49b80", "192.168.128.158", "192.168.129.40"], [4.0, "Box", "192.168.128.1", "192.168.128.2"]],
+                                    [{"ip": "192.168.129.40", "nom": "TL-WA850RE", "role": "repeteur"}])
+ok(len(_gc) == 2 and _gc[0][0] == "TL-WA850RE" and len(_gc[0][1]) == 3 and _gc[1][0] == "Box", "0.12.11 : changements d'adresse d'un même répéteur réunis")
+# « impose-lui » : détecteur ESPHome passé en MQTT reconnu (Espressif + BSSID) ; rien s'il est déjà sur le meilleur
+_tx2 = {"appareils": {"Détecteur": {"WA850RE": {"heures": 30, "pertes_pct": 5.8, "coupures": 28, "coupures_h": 0.7},
+                                    "BrosTrend": {"heures": 3, "pertes_pct": 24.4, "coupures": 27, "coupures_h": 9.9}}}, "points": {}}
+_r1 = " ".join(r["texte"] for r in reseau.recommandations({"appareils": [{"nom": "Détecteur", "domaines": ["mqtt"], "fabricant": "Espressif Inc.", "bssid": "c4:e9:84:00:00:01",
+                                                                           "via_nom": "WA850RE", "role": "appareil"}], "points_acces": [], "par_point_d_acces": _tx2}))
+_r2 = " ".join(r["texte"] for r in reseau.recommandations({"appareils": [{"nom": "Détecteur", "domaines": ["mqtt"], "fabricant": "Espressif Inc.", "bssid": "c4:e9:84:00:00:01",
+                                                                           "via_nom": "BrosTrend", "role": "appareil"}], "points_acces": [], "par_point_d_acces": _tx2}))
+ok("Détecteur" not in _r1 and "impose-lui « WA850RE » (BSSID" in _r2, "0.12.11 : ESPHome en MQTT reconnu, pas de conseil s'il est déjà sur le bon point d'accès")
+ok('git("add", "-f", "exports/logs/errors.log")' in (ROOT / "ha_maison_sync" / "app" / "sync.py").read_text(), "0.12.11 : journal d'erreurs envoyé malgré « *.log » du .gitignore")
+
+ok(sync.orphan_helpers([{"entity_id": "script.aspirateur_choisir_piece"}, {"entity_id": "script.aspirateur_choisir"}, {"entity_id": "script.mon_script"}],
+                       [{"entity_id": "script.aspirateur_choisir_piece", "attributes": {"restored": True}}, {"entity_id": "script.aspirateur_choisir", "attributes": {}},
+                        {"entity_id": "script.mon_script", "attributes": {"restored": True}}]) == ["script.aspirateur_choisir_piece"],
+   "0.12.11 : orphelins des packages renommés (aspirateur), jamais un script à toi")
 
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)

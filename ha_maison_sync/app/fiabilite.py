@@ -104,26 +104,41 @@ def appareils(cfg):
         out[d["id"]] = {"nom": (d.get("name_by_user") or d.get("name") or "?").strip(), "transport": transport(dom, d.get("identifiers")),
                         "integration": dom, "piece": pieces.get(d.get("area_id")), "service": d.get("entry_type") == "service",
                         "entites": [], "_area": d.get("area_id")}
+    statuts = {}
     for e in ents:
         d = out.get(e.get("device_id"))
         eid = str(e.get("entity_id") or "")
         if not d or e.get("disabled_by") or eid.split(".")[0] in DOMAINES_EXCLUS:
             continue
+        if est_statut(e):
+            statuts[e.get("device_id")] = eid
         d["entites"].append((0 if e.get("entity_category") is None else 1,
                              ORDRE.index(eid.split(".")[0]) if eid.split(".")[0] in ORDRE else len(ORDRE), eid))
-    for d in out.values():
-        d["entites"] = [x[2] for x in sorted(d["entites"])[:2]]
+    for k, d in out.items():
+        # 0.12.11 : ESPHome — son capteur « Connecté à Home Assistant » (status) dit seul s'il est joignable : « off » = déconnecté.
+        # Avant : deux entités de diagnostic qui ne passent presque jamais « indisponibles » ensemble (23/12 : le badge
+        # déconnecté des heures, 7 coupures « d'1 min » en 7 jours dans la fiabilité).
+        d["entites"] = [statuts[k]] if k in statuts else [x[2] for x in sorted(d["entites"])[:2]]
+        if k in statuts:
+            d["statut"] = True
         d.pop("_area", None)
     return {k: v for k, v in out.items() if v["entites"]}
 
 
-def episodes(lignes, depuis, maintenant, avant=None):
-    """[(état, horodatage)] triés → périodes « unavailable » [[début, fin ou None]] dans la fenêtre."""
+def est_statut(e):
+    """Capteur « Connecté à Home Assistant » d'un ESPHome (plateforme status : connectivité, jamais « indisponible »)."""
+    return (e.get("platform") == "esphome" and str(e.get("entity_id", "")).startswith("binary_sensor.")
+            and (e.get("original_device_class") or e.get("device_class")) == "connectivity")
+
+
+def episodes(lignes, depuis, maintenant, avant=None, bas=("unavailable",)):
+    """[(état, horodatage)] triés → périodes « unavailable » [[début, fin ou None]] dans la fenêtre.
+    `bas` : états qui comptent comme une coupure (capteur de connexion d'un ESPHome : « off » aussi)."""
     out, debut = [], None
-    if avant == "unavailable":
+    if avant in bas:
         debut = depuis
     for etat, ts in lignes:
-        if etat == "unavailable":
+        if etat in bas:
             if debut is None:
                 debut = ts
         elif debut is not None:
@@ -180,7 +195,7 @@ def _ts(v):
         return None
 
 
-def lire_base(chemin, entites, depuis, maintenant):
+def lire_base(chemin, entites, depuis, maintenant, statuts=()):
     """{entity_id: [[début, fin]]} et (runs, démarrages) depuis la base SQLite, en lecture seule."""
     con = sqlite3.connect(f"file:{chemin}?mode=ro", uri=True, timeout=20)
     try:
@@ -197,7 +212,8 @@ def lire_base(chemin, entites, depuis, maintenant):
                              (mid, depuis)).fetchone()
             lignes = con.execute("SELECT state, last_updated_ts FROM states WHERE metadata_id = ? AND last_updated_ts > ? "
                                  "ORDER BY last_updated_ts LIMIT ?", (mid, depuis, MAX_LIGNES)).fetchall()
-            res[eid] = episodes(lignes, depuis, maintenant, av[0] if av else None)
+            res[eid] = episodes(lignes, depuis, maintenant, av[0] if av else None,
+                                bas=("unavailable", "off") if eid in statuts else ("unavailable",))
         runs, debuts = [], []
         try:
             for s, e in con.execute("SELECT start, end FROM recorder_runs ORDER BY start DESC LIMIT 200"):
@@ -465,7 +481,8 @@ class Fiabilite:
             maintenant = time.time()
             depuis = maintenant - JOURS * 86400
             t0 = time.time()
-            par_ent, runs, debuts = lire_base(base, [e for d in info.values() for e in d["entites"]], depuis, maintenant)
+            par_ent, runs, debuts = lire_base(base, [e for d in info.values() for e in d["entites"]], depuis, maintenant,
+                                              statuts={d["entites"][0] for d in info.values() if d.get("statut")})
             fen = fenetres_redemarrage(runs, debuts)
             eps = {}
             for k, d in info.items():

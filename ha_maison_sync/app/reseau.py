@@ -1172,6 +1172,30 @@ def deplacements(avant, apres, arp_avant=None):
     return out
 
 
+def groupes_changements_ip(chg, apps=()):
+    """0.12.11 : changements d'adresse du MÊME répéteur réunis (chaîne .157 → .158 → .129.40), nommés d'après le répéteur
+    qui a aujourd'hui l'une de ces adresses (23/12 : deux conclusions, l'une nommée par une MAC tronquée).
+    → [(nom, [changements])]."""
+    groupes = []                                      # [(ensemble d'adresses, [changements])]
+    for c in sorted(chg, key=lambda c: c[0]):
+        g = next((g for g in groupes if c[2] in g[0] or c[3] in g[0]), None)
+        if g is None:
+            g = (set(), [])
+            groupes.append(g)
+        g[0].update((c[2], c[3]))
+        g[1].append(c)
+    noms_ip = {a.get("ip"): a.get("nom") for a in apps if a.get("role") in ("box", "repeteur") and a.get("ip")}
+    out = []
+    for ips, lst in groupes:
+        nom = next((noms_ip[ip] for ip in [lst[-1][3]] + sorted(ips) if noms_ip.get(ip)), None) \
+            or next((c[1] for c in reversed(lst) if not norm_mac(c[1]) and not MAC_TRONQUEE.match(str(c[1]))), None) or lst[-1][1]
+        out.append((nom, lst))
+    return out
+
+
+MAC_TRONQUEE = re.compile(r"^[0-9a-f]{2}(?::[0-9a-f]{2}){2}:…#", re.I)
+
+
 def bascules_cle(avant, apres):
     """0.12.10 : appareil (hors HA, pas personnel) passé de la box — sa vraie MAC est sa clé — à un répéteur qui remplace les
     MAC — clé « ip:… » — ou l'inverse : même adresse IP, ancienne clé disparue → {ancienne clé: nouvelle clé}.
@@ -1574,8 +1598,8 @@ def recommandations(an):
                                       for x in sat["latence"].values()):
         dire("info", "Pas de saturation du Wi-Fi visible dans les temps de réponse : ni les répéteurs ni leurs appareils ne ralentissent ensemble.")
     chip = {}
-    for c in an.get("changements_ip") or []:
-        chip.setdefault(c[1], []).append(c)
+    for nom, lst in groupes_changements_ip(an.get("changements_ip") or [], apps):
+        chip[nom] = lst
     for nom, lst in chip.items():
         dire("conseil", f"« {nom} » a changé d'adresse IP {len(lst)} fois en 7 jours (dernière : {_heure(lst[-1][0])}, {lst[-1][2]} → "
              f"{lst[-1][3]}) : il a sans doute redémarré (coupure de courant, surchauffe dans un placard, plantage) ; ses appareils "
@@ -1587,8 +1611,9 @@ def recommandations(an):
         ev = (bilan.get("repeteurs") or {}).get(p["nom"], 0)
         if (st.get("pertes_pct") or 0) >= 1 or (st.get("coupures") or 0) >= 3 or ev >= 3:
             faibles.add(p["nom"])
-            dire("important", f"« {p['nom']} » est un maillon faible : {fr(st.get('pertes_pct'))} % de pertes et {st.get('coupures', 0)} "
-                 f"coupure(s) en 24 h, {ev} coupure(s) avec ses appareils en 7 jours ({n_cli} appareil(s) passent par lui). Le relier à la "
+            dire("important", f"« {p['nom']} » est un maillon faible : {ev} coupure(s) avec ses appareils en 7 jours, "
+                 f"{fr(st.get('pertes_pct'))} % de pertes et {st.get('coupures', 0)} coupure(s) de lui-même ces dernières 24 h "
+                 f"({n_cli} appareil(s) passent par lui). Le relier à la "
                  "box par câble (mode « point d'accès ») ou le sortir du placard, à mi-chemin de la box, supprimerait le saut Wi-Fi "
                  "fragile entre lui et la box.")
         elif st.get("mesures"):
@@ -1617,7 +1642,12 @@ def recommandations(an):
         if (pire[1]["pertes_pct"] or 0) >= 2 and (pire[1]["pertes_pct"] or 0) >= 3 * max(meilleur[1]["pertes_pct"] or 0, 0.3):
             # 0.12.10 : seul un ESPHome peut se voir IMPOSER un point d'accès (BSSID dans son firmware) ; une prise Tapo,
             # l'adaptateur eBUS, une télé… choisissent seuls (22/12 : « impose-lui » conseillé pour la hotte et l'adaptateur eBUS).
-            esph = any("esphome" in (a.get("domaines") or []) for a in apps if a.get("nom") == nom)
+            moi = [a for a in apps if a.get("nom") == nom]
+            if any(a.get("via_nom") == meilleur[0] for a in moi):
+                continue                            # 0.12.11 : déjà sur le meilleur (23/12 : détecteur épinglé depuis le 19/12)
+            # ESPHome : domaine esphome, ou puce Espressif qui annonce son point d'accès (le détecteur parle MQTT depuis le 07/12)
+            esph = any("esphome" in (a.get("domaines") or []) or ("espressif" in str(a.get("fabricant") or "").lower() and a.get("bssid"))
+                       for a in moi)
             debut = (f"« {nom} » perd {fr(pire[1]['pertes_pct'])} % des mesures sur « {pire[0]} » ({fr(pire[1]['heures'])} h) contre "
                      f"{fr(meilleur[1]['pertes_pct'])} % sur « {meilleur[0]} » ({fr(meilleur[1]['heures'])} h)")
             dire("conseil", debut + (f" : impose-lui « {meilleur[0]} » (BSSID dans son firmware ESPHome, itinérance automatique coupée)."
@@ -2357,6 +2387,32 @@ def masquer(an, sel):
     return net(out)
 
 
+def series_coupures(evs, ecart_s=900):
+    """0.12.11 : coupures « appareil seul » du même appareil à moins de 15 min d'écart → une SÉRIE (23/12 : 50 lignes du
+    badge en 5 h noyaient tout le reste du rapport, coupé aux 50 dernières lignes). → [(début, fin, durée totale, n, ev)]."""
+    out = []
+    for x in sorted(evs, key=lambda x: x.get("debut") or 0):
+        fin = (x.get("debut") or 0) + (x.get("duree_s") or 0)
+        seul = len(x.get("appareils") or []) == 1 and str(x.get("quoi", "")).startswith("Appareil seul")
+        d = out[-1] if out else None
+        if (seul and d and d[5] and d[4]["appareils"] == x["appareils"] and (x.get("debut") or 0) - d[1] <= ecart_s):
+            d[1], d[2], d[3] = max(d[1], fin), d[2] + (x.get("duree_s") or 0), d[3] + 1
+        else:
+            out.append([x.get("debut") or 0, fin, x.get("duree_s") or 0, 1, x, seul])
+    return out
+
+
+def lignes_coupures(evs, n=60):
+    lignes = []
+    for debut, fin, tot, nb, x, _ in series_coupures(evs)[-n:]:
+        if nb == 1:
+            lignes.append(f"- {_heure(debut)} · {round(tot / 60, 1)} min · {x['quoi']} ({', '.join(x['appareils'])})")
+        else:
+            lignes.append(f"- {_heure(debut)} → {time.strftime('%H:%M', time.localtime(fin))} · {nb} coupures ({round(tot / 60)} min au "
+                          f"total) · {x['quoi']} ({', '.join(x['appareils'])})")
+    return lignes
+
+
 def rapport_md(an):
     """Rapport lisible (Markdown) joint à l'export."""
     L = [f"# Diagnostic réseau — {_heure(an.get('maj'))}", ""]
@@ -2398,7 +2454,7 @@ def rapport_md(an):
         for ap, x in sorted((taux.get("points") or {}).items()):
             L.append(f"| **tous** | {ap} | {fr(x['heures'])} | {fr(x['pertes_pct'])} % | {x['coupures']} | {fr(x['coupures_h'])} |")
     L += ["", "## Coupures (7 jours, regroupées)", ""]
-    L += [f"- {_heure(x['debut'])} · {round(x['duree_s'] / 60, 1)} min · {x['quoi']} ({', '.join(x['appareils'])})" for x in (an.get("evenements") or [])[-50:]]
+    L += lignes_coupures(an.get("evenements") or [])
     w = an.get("wifi") or {}
     L += ["", "## Canaux", "", f"Zigbee : canal {w.get('zigbee') or '?'} · canaux 2,4 GHz conseillés (du meilleur au moins bon) : "
           f"{w.get('meilleurs_canaux') or '?'}" + (f" · scan : {w['erreur']}" if w.get("erreur") else ""), ""]

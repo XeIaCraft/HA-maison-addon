@@ -1053,6 +1053,8 @@ def export(force=False):
     git("add", "-A")
     if full_access and (ex / "total").is_dir():
         git("add", "-f", "-A", "exports/total")      # .gitignore ignore .storage/ etc. : on force pour ce dossier voulu
+    if (ex / "logs" / "errors.log").is_file():       # 0.12.11 : « *.log » du .gitignore du dépôt l'excluait : jamais envoyé
+        git("add", "-f", "exports/logs/errors.log")
     if not git("status", "--porcelain"):
         log("Rien à envoyer : GitHub est déjà à jour.")
         head = git("rev-parse", "HEAD", check=False) or None
@@ -1552,7 +1554,11 @@ class HAWebSocket:
 
 # Aides générées par le dépôt (réglages d'affichage) : si elles ne sont plus définies dans les packages, elles restent dans HA
 # comme entités « non fournies » (restored). On ne touche QU'À celles-là.
-CLEAN_ENTITY_PREFIXES = ("input_boolean.maison_",)
+# 0.12.11 : aussi les automatisations / scripts / aides des packages renommés (23/12 : trois « indisponibles » laissés par la
+# première version de l'aspirateur). Toujours seulement les entités RESTAURÉES (plus fournies par aucun fichier).
+CLEAN_ENTITY_PREFIXES = ("input_boolean.maison_", "automation.aspirateur_", "script.aspirateur_", "input_text.aspirateur_",
+                         "input_number.aspirateur_", "input_select.aspirateur_", "input_boolean.aspirateur_",
+                         "input_datetime.aspirateur_", "automation.maison_", "script.maison_")
 # ressource (morceau de l'URL) → morceaux de texte qui prouvent qu'un dashboard l'utilise
 RESOURCE_MARKERS = {
     "lovelace-mushroom": ["custom:mushroom-"], "mushroom": ["custom:mushroom-"],

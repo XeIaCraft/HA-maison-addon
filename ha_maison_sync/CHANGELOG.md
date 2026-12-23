@@ -1,3 +1,14 @@
+## 0.12.11
+- **Journal d'erreurs de HA vraiment envoyé.** Le fichier `exports/logs/errors.log` était bien écrit, mais la règle « *.log » du `.gitignore` du dépôt l'excluait de chaque envoi. Il est maintenant ajouté quoi qu'il arrive.
+- **Fiabilité des ESPHome (badge, NSPanel…) juste.** Leur capteur « Connecté à Home Assistant » est maintenant la mesure, et « déconnecté » compte comme une coupure. Avant, la fiabilité regardait deux capteurs de diagnostic qui ne passent presque jamais « indisponibles » ensemble : le 23/12, le badge était déconnecté des heures et n'avait que 7 coupures « d'une minute » en 7 jours.
+- **Rapport lisible** : une série de coupures du même appareil tient sur une seule ligne, par exemple « 13:08 → 14:17 · 34 coupures (31 min au total) ». Le 23/12, 50 lignes du badge cachaient tout le reste de la semaine.
+- Changements d'adresse d'un même répéteur réunis en une seule conclusion, sous le nom du répéteur. Avant : deux conclusions, dont une nommée par une MAC tronquée.
+- « Impose-lui tel point d'accès » :
+  - un ESPHome qui parle en MQTT (puce Espressif qui annonce son point d'accès) est reconnu ;
+  - rien n'est conseillé quand l'appareil est déjà sur le meilleur point d'accès. Le 23/12, c'était le cas du détecteur de la cuisine, épinglé depuis le 19/12.
+- « Maillon faible » : le chiffre qui le désigne (coupures avec ses appareils en 7 jours) vient en premier.
+- Nettoyage : les automatisations, scripts et aides des packages **renommés** (aspirateur, `maison_`) restés « indisponibles » sont proposés à la suppression. Seulement ceux qu'aucun fichier ne fournit plus.
+
 ## 0.12.10
 - **Fréquence du test de débit réglable dans l'onglet Wi-Fi** : liste « Test automatique » sur la carte « Débit » (jamais, 6 h, 12 h, 1, 2 ou 3 jours, une semaine). Elle l'emporte sur l'option `reseau_test_debit_heures` de la configuration. Le prochain test part du **dernier test fait** : redémarrer ou mettre à jour l'application n'en relance plus un 15 min après (le 22/12 : 4 tests en 7 h à cause des mises à jour).
 - **Caméra joignable sans images : la cause est cherchée.** Le port vidéo (RTSP 554) est-il fermé ? Le serveur vidéo répond-il ? La question est posée sans identifiant, rien d'autre n'est envoyé. Les dernières lignes des journaux de Frigate et de go2rtc qui parlent de la caméra sont jointes, identifiants, e-mails et MAC masqués (onglet Réseau, `rapport.md`). Les caméras Frigate sont maintenant mesurées par défaut (ping toutes les 15 s).
