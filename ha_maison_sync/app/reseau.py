@@ -943,6 +943,20 @@ def est_eco(a):
     return bool(set(a.get("domaines") or []) & ECO_DOMAINES)
 
 
+def est_esphome(a):
+    """ESPHome : domaine esphome, ou puce Espressif qui annonce son point d'accès (le détecteur de la cuisine parle MQTT)."""
+    return "esphome" in (a.get("domaines") or []) or ("espressif" in str(a.get("fabricant") or "").lower() and bool(a.get("bssid")))
+
+
+NOM_MAC = re.compile(r"^(?:[0-9a-f]{2}[:-]?){5}[0-9a-f]{2}$", re.I)
+NOM_IP = re.compile(r"^(?:ip-?)?\d{1,3}(?:[.-]\d{1,3}){3}$", re.I)
+
+
+def nom_utile(n):
+    """26/12 : la box nommait l'adaptateur eBUS par sa MAC (« 34-cd-b0-… ») : un tel nom ne dit rien, on prend la suite."""
+    return bool(n) and not NOM_MAC.match(n) and not NOM_IP.match(n)
+
+
 def oublier_courtes(stat, seuil_s):
     """Coupures de moins de `seuil_s` effacées (appareil en économie d'énergie : mesurées avant le 21/12 avec le seuil normal)."""
     stat["pannes"] = [p for p in stat.get("pannes") or [] if p[1] is None or p[1] - p[0] >= seuil_s]
@@ -1012,7 +1026,7 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
             nom, source = d["nom"], "HA"
         elif u.get("friendlyName"):
             nom, source = u["friendlyName"], "UPnP"
-        elif dns.get(ip):
+        elif dns.get(ip) and nom_utile(dns[ip].split(".")[0]):
             nom, source = dns[ip].split(".")[0], "DNS"
         elif pages.get(ip):
             nom, source = pages[ip], "page web"
@@ -1646,8 +1660,7 @@ def recommandations(an):
             if any(a.get("via_nom") == meilleur[0] for a in moi):
                 continue                            # 0.12.11 : déjà sur le meilleur (23/12 : détecteur épinglé depuis le 19/12)
             # ESPHome : domaine esphome, ou puce Espressif qui annonce son point d'accès (le détecteur parle MQTT depuis le 07/12)
-            esph = any("esphome" in (a.get("domaines") or []) or ("espressif" in str(a.get("fabricant") or "").lower() and a.get("bssid"))
-                       for a in moi)
+            esph = any(est_esphome(a) for a in moi)
             debut = (f"« {nom} » perd {fr(pire[1]['pertes_pct'])} % des mesures sur « {pire[0]} » ({fr(pire[1]['heures'])} h) contre "
                      f"{fr(meilleur[1]['pertes_pct'])} % sur « {meilleur[0]} » ({fr(meilleur[1]['heures'])} h)")
             dire("conseil", debut + (f" : impose-lui « {meilleur[0]} » (BSSID dans son firmware ESPHome, itinérance automatique coupée)."
@@ -1891,6 +1904,11 @@ class Diagnostic:
                 continue
             m, r = meth.get(cle), stats[cle]
             pertes, n = r.get("pertes_pct") or 0, r.get("mesures") or 0
+            # 0.12.12 : un ESPHome répond toujours au ping quand il est connecté. Le 26/12, le badge (signal −82 à −93 dBm,
+            # déconnecté des heures) était classé « ne se laisse pas mesurer » et ses vraies coupures disparaissaient.
+            if c.get("esphome") and m and m.get("methode") in ("aucune", "tcp"):
+                chg[cle] = None
+                continue
             if m:
                 if m.get("methode") == "absent" and not c.get("absent"):
                     chg[cle] = None                     # vu au balayage : de nouveau mesuré
@@ -1903,7 +1921,7 @@ class Diagnostic:
             if c.get("absent") and n >= 240 and pertes >= 100:      # 1 h sans aucune réponse, jamais vu : adresse périmée
                 chg[cle] = {"methode": "absent", "t": now}
                 continue
-            if n < 40 or pertes < MUET_PCT or (c["ip"] not in presents and not c.get("absent")):
+            if n < 40 or pertes < MUET_PCT or (c["ip"] not in presents and not c.get("absent")) or c.get("esphome"):
                 continue
             port = choisir(c["ip"])
             if port:
@@ -2083,7 +2101,7 @@ class Diagnostic:
                 out[a["cle"]] = {"ip": a["ip"], "nom": a["nom"], "type": a["role"] if a["role"] in ("box", "repeteur") else "appareil",
                                  "via": a.get("via"), "port": m.get("port") if m.get("methode") == "tcp" else None,
                                  "veille": (a.get("lecteurs") or []) if est_tele(a) else [], "prive": prive(a), "absent": bool(a.get("absent")),
-                                 "eco": est_eco(a)}
+                                 "eco": est_eco(a), "esphome": est_esphome(a)}
         out["internet"] = {"ip": INTERNET, "nom": "Internet (1.1.1.1)", "type": "internet", "via": None}
         return out
 
@@ -2463,7 +2481,10 @@ def rapport_md(an):
     if an.get("changements_canal"):
         L += ["", "Changements de canal (maison) : " + ", ".join(f"{_heure(c[0])} {c[2]}→{c[3]}" for c in an["changements_canal"])]
     if an.get("changements_ip"):
-        L += ["", "Changements d'adresse IP (box / répéteurs) : " + ", ".join(f"{_heure(c[0])} {c[1]} {c[2]} → {c[3]}" for c in an["changements_ip"])]
+        # 0.12.12 : un nom par répéteur (26/12 : le même WA850RE listé sous trois noms, dont une MAC tronquée)
+        L += ["", "Changements d'adresse IP (box / répéteurs) : " + " ; ".join(
+            f"{nom} : " + ", ".join(f"{_heure(c[0])} {c[2]} → {c[3]}" for c in lst)
+            for nom, lst in groupes_changements_ip(an["changements_ip"], an.get("appareils") or []))]
     sat = an.get("saturation") or {}
     if sat:
         L += ["", "## Saturation du Wi-Fi", ""]

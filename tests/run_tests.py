@@ -1401,7 +1401,7 @@ server.rendre()
 
 
 # ───────── 0.12.7 : opérations en tâche de fond suivies par l'interface, durées des étapes, diagnostics bornés ─────────
-ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.11", "0.12.11 : version")
+ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.12", "0.12.12 : version")
 _vrai_export = server.ACTIONS["/api/export"]
 _feu = threading.Event()
 def _faux_export(body):
@@ -1713,6 +1713,60 @@ ok(sync.orphan_helpers([{"entity_id": "script.aspirateur_choisir_piece"}, {"enti
                        [{"entity_id": "script.aspirateur_choisir_piece", "attributes": {"restored": True}}, {"entity_id": "script.aspirateur_choisir", "attributes": {}},
                         {"entity_id": "script.mon_script", "attributes": {"restored": True}}]) == ["script.aspirateur_choisir_piece"],
    "0.12.11 : orphelins des packages renommés (aspirateur), jamais un script à toi")
+
+
+# 0.12.12 : journal d'erreurs — en-tête (source, lignes lues / gardées), vieux home-assistant.log ignoré, journal système ajouté
+_tmpj = pathlib.Path(tempfile.mkdtemp())
+_old_call, _old_ws = sync._call, sync.HAWebSocket
+class _FWS:
+    def __init__(self, timeout=20): pass
+    def call(self, **m): return [{"name": "x.y", "message": ["Oups 192.168.1.2"], "level": "WARNING", "timestamp": 1766750000, "count": 3, "first_occurred": 1766700000}]
+    def close(self): pass
+sync.HAWebSocket = _FWS
+_urls = []
+def _fc(url, **k):
+    _urls.append(url)
+    return {"status": 200, "text": "2026-12-26 14:00:00.123 INFO (MainThread) [a] b\n2026-12-26 14:00:01.123 WARNING (MainThread) [c] d\n  suite\n2026-12-26 14:00:02.000 INFO (MainThread) [e] f\n"}
+sync._call = _fc
+_r = sync.collect_errors(_tmpj, why=[])
+ok(_r.startswith("# Source : journal du Supervisor (core/logs?lines=5000) — 4 lignes lues, 2 gardées") and "[c] d" in _r and "  suite" in _r
+   and "[a] b" not in _r and "3 fois depuis" in _r and "<ip>" in _r and "192.168" not in _r and "1 entrée(s)" in _r,
+   "0.12.12 : journal d'erreurs avec sa source, ses lignes lues / gardées et le journal système de HA")
+_f = _tmpj / "home-assistant.log"
+_f.write_text("2026-01-01 00:00:00.000 ERROR (x) [y] vieux\n")
+os.utime(_f, (0, 0))
+_r = sync.collect_errors(_tmpj, why=[])
+ok("vieux" not in _r and "home-assistant.log ignoré" in _r and "journal du Supervisor" in _r, "0.12.12 : home-assistant.log abandonné ignoré")
+os.utime(_f, None)
+_r = sync.collect_errors(_tmpj, why=[])
+ok("vieux" in _r and "# Source : home-assistant.log" in _r, "0.12.12 : home-assistant.log récent toujours lu en premier")
+_f.unlink()
+sync._call = lambda url, **k: {"status": 200, "text": "2026-12-26 14:00:00.123 INFO (MainThread) [a] b\n"}
+_r = sync.collect_errors(_tmpj, why=[])
+ok("1 lignes lues, 0 gardées" in _r and "Oups" in _r, "0.12.12 : journal sans avertissement : il le dit (au lieu d'un fichier vide)")
+class _KO:
+    def __init__(self, timeout=20): raise OSError("refus")
+sync.HAWebSocket = _KO
+sync._call = lambda url, **k: None
+ok(sync.collect_errors(_tmpj, why=[]) is None, "0.12.12 : aucune source → None (raison écrite par l'export)")
+sync._call, sync.HAWebSocket = _old_call, _old_ws
+
+
+# 0.12.12 : un ESPHome qui répond rarement (badge à −90 dBm) reste mesuré au ping ; s'il avait été classé « aucune », il est remis
+_dgE = reseau.Diagnostic()
+_dgE.etat = {"deduit": {"appareils": [
+    {"cle": "b", "ip": "192.168.1.81", "nom": "Badge", "role": "appareil", "surveille": True, "via": "box", "domaines": ["esphome"], "ha": True},
+    {"cle": "d", "ip": "192.168.1.82", "nom": "Détecteur", "role": "appareil", "surveille": True, "via": "box", "domaines": ["mqtt"], "ha": True,
+     "fabricant": "Espressif", "bssid": "aa:bb:cc:dd:ee:ff"}], "points_acces": [], "bssid_sans_appareil": []},
+    "methodes": {"d": {"methode": "aucune", "t": _time.time()}}}
+_dgE.mesures["b"] = {}
+for _i in range(200):
+    reseau.ajouter_mesure(_dgE.mesures["b"], _now - 3000 + _i * 15, 3.0 if _i % 50 == 0 else None)
+_chgE = _dgE.regler_mesures({"192.168.1.81", "192.168.1.82"}, choisir=lambda ip: None)
+ok(_chgE == {"d": None} and "b" in _dgE.cibles() and "d" in _dgE.cibles() and _dgE.cibles()["d"]["esphome"],
+   "0.12.12 : un ESPHome mal connecté reste mesuré au ping (ses coupures sont vraies)")
+ok(not reseau.nom_utile("34-cd-b0-12-34-56") and not reseau.nom_utile("34cdb0123456") and not reseau.nom_utile("192-168-1-2")
+   and reseau.nom_utile("esp-ebus") and reseau.nom_utile("NSPanel"), "0.12.12 : un nom DNS qui n'est qu'une MAC ou une IP est ignoré")
 
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)

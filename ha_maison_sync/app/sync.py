@@ -548,44 +548,11 @@ def lignes_system_log(entrees):
     return out
 
 
-def collect_errors(cfg, max_lines=400, why=None):
-    """Erreurs/avertissements récents. `why` (liste) reçoit la raison quand le journal est introuvable."""
-    why = why if why is not None else []
-    text = None
-    f = cfg / "home-assistant.log"
-    if f.is_file() and not f.is_symlink():
-        try:
-            with open(f, "rb") as fh:
-                fh.seek(0, os.SEEK_END)
-                fh.seek(max(0, fh.tell() - 2_000_000))
-                text = fh.read().decode("utf-8", errors="replace")
-        except OSError as e:
-            why.append(f"home-assistant.log illisible ({e})")
-    if not text:
-        for url in ("http://supervisor/core/logs/latest", "http://supervisor/core/logs", "http://supervisor/core/logs/boots/0"):
-            r = _call(url, raw=True, timeout=30, accept="text/plain")
-            if r is None:
-                why.append("pas de jeton Supervisor")
-                break
-            if r["status"] == 200 and r.get("text"):
-                text = r["text"]
-                break
-            why.append(f"{url.rsplit('/', 2)[-2] + '/' + url.rsplit('/', 1)[-1]} : HTTP {r['status']}")
-    if not text:
-        # 0.12.10 : dernier recours = journal système de HA (page Paramètres → Système → Journaux), par le WebSocket. Le journal
-        # d'erreurs n'avait JAMAIS été exporté sur la maison (pas de home-assistant.log sous HA OS, journaux du Supervisor refusés).
-        try:
-            ws = HAWebSocket(timeout=20)
-            try:
-                text = "\n".join(lignes_system_log(ws.call(type="system_log/list") or []))
-            finally:
-                ws.close()
-        except Exception as e:  # noqa: BLE001
-            why.append(f"system_log : {e}")
-    if not text:
-        return None
-    keep, on = [], False
-    for line in text.splitlines()[-4000:]:
+def filtrer_journal(text, n=6000):
+    """Lignes d'avertissement / d'erreur (et leurs suites : traces) d'un journal de HA, masquées. → (gardées, lues)."""
+    keep, on, lues = [], False, 0
+    for line in text.splitlines()[-n:]:
+        lues += 1
         line = ANSI.sub("", line)
         m = LOG_LEVEL.match(line) or LOG_LEVEL_JOURNAL.search(line[:120])
         if m:
@@ -594,7 +561,68 @@ def collect_errors(cfg, max_lines=400, why=None):
             line = redact(line)
             if not scan_text(line):
                 keep.append(line)
-    return "\n".join(keep[-max_lines:]) + "\n" if keep else ""
+    return keep, lues
+
+
+def collect_errors(cfg, max_lines=400, why=None):
+    """Erreurs/avertissements récents. `why` (liste) reçoit la raison quand le journal est introuvable.
+
+    0.12.12 : l'envoi du 26/12 a donné un errors.log VIDE (0 ligne gardée, sans dire pourquoi). Maintenant : en-tête avec la
+    source et le nombre de lignes lues / gardées ; home-assistant.log ignoré s'il est vieux (HA OS ne l'écrit plus) ; journal du
+    Supervisor demandé sur 5 000 lignes (100 par défaut) ; journal système de HA (Paramètres → Système → Journaux : avertissements
+    et erreurs dédoublonnés, avec le nombre de fois) TOUJOURS ajouté."""
+    why = why if why is not None else []
+    text, source = None, None
+    f = cfg / "home-assistant.log"
+    if f.is_file() and not f.is_symlink():
+        try:
+            age = time.time() - f.stat().st_mtime
+            if age > 2 * 86400:
+                why.append(f"home-assistant.log ignoré (pas écrit depuis {int(age // 86400)} j)")
+            else:
+                with open(f, "rb") as fh:
+                    fh.seek(0, os.SEEK_END)
+                    fh.seek(max(0, fh.tell() - 2_000_000))
+                    text = fh.read().decode("utf-8", errors="replace")
+                source = "home-assistant.log"
+        except OSError as e:
+            why.append(f"home-assistant.log illisible ({e})")
+    if not text:
+        for url in ("http://supervisor/core/logs?lines=5000", "http://supervisor/core/logs/latest", "http://supervisor/core/logs"):
+            r = _call(url, raw=True, timeout=30, accept="text/plain")
+            nom = url.split("supervisor/", 1)[1]
+            if r is None:
+                why.append("pas de jeton Supervisor")
+                break
+            if r["status"] == 200 and r.get("text"):
+                text, source = r["text"], f"journal du Supervisor ({nom})"
+                break
+            why.append(f"{nom} : HTTP {r['status']}" + (" (vide)" if r["status"] == 200 else ""))
+    sl = None
+    try:
+        ws = HAWebSocket(timeout=20)
+        try:
+            sl = lignes_system_log(ws.call(type="system_log/list") or [])
+        finally:
+            ws.close()
+    except Exception as e:  # noqa: BLE001
+        why.append(f"journal système de HA : {e}")
+    if not text and sl is None:
+        return None
+    tete, keep = [], []
+    if text:
+        keep, lues = filtrer_journal(text)
+        tete.append(f"# Source : {source} — {lues} lignes lues, {len(keep)} gardées (avertissements et erreurs, masqués)")
+    if sl is not None:
+        sl = [x for x in (redact(ANSI.sub("", l)) for l in sl) if not scan_text(x)]
+        tete.append(f"# Journal système de HA (Paramètres → Système → Journaux) : {sum(1 for l in sl if not l.startswith(' '))} entrée(s), "
+                    "dédoublonnées, en fin de fichier")
+    if why:
+        tete.append("# Notes : " + "; ".join(why))
+    out = tete + [""] + keep[-max_lines:]
+    if sl:
+        out += ["", "# ── Journal système de HA (une ligne par problème, « N fois depuis … ») ──"] + sl
+    return "\n".join(out) + "\n"
 
 
 def export_system(out):
@@ -643,7 +671,7 @@ def export_full(cfg, ex, log, skipped):
     else:
         (ex / "logs").mkdir(exist_ok=True)
         (ex / "logs" / "errors.log").write_text(errs, encoding="utf-8")
-        parts.append(f"journal d'erreurs ({len(errs.splitlines())} lignes, masqué)")
+        parts.append(f"journal d'erreurs ({sum(1 for l in errs.splitlines() if l and not l.startswith('#'))} lignes, masqué)")
     if export_system(ex):
         parts.append("version de HA + add-ons")
     log("📦 Export complet : " + (", ".join(parts) if parts else "rien de plus à envoyer") + ".")

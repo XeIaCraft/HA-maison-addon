@@ -1,3 +1,13 @@
+## 0.12.12
+- **Journal d'erreurs : plus jamais vide sans explication.** Le 26/12, il est enfin arrivé, mais vide (0 ligne gardée, sans dire pourquoi). Maintenant :
+  - une ligne d'en-tête dit d'où il vient et combien de lignes ont été lues et gardées ;
+  - un vieux `home-assistant.log` abandonné est ignoré (HA OS ne l'écrit plus) ;
+  - le journal du Supervisor est demandé sur 5 000 lignes (100 par défaut) ;
+  - le journal système de HA (Paramètres → Système → Journaux : un avertissement ou une erreur par ligne, avec le nombre de fois) est toujours ajouté à la fin.
+- **Appareils ESPHome toujours mesurés au ping.** Le badge, très mal connecté le 24/12 (signal jusqu'à −93 dBm), était classé « ne répond ni au ping ni en TCP, plus mesuré » : ses vraies coupures disparaissaient du diagnostic. Un ESPHome répond toujours au ping quand il est connecté ; ceux déjà mis de côté sont de nouveau mesurés.
+- **Nom de l'adaptateur eBUS retrouvé.** La box le nommait par sa MAC : un nom DNS qui n'est qu'une MAC ou une adresse IP est ignoré, et le titre de sa page web (« esp-eBus Adapter ») est repris.
+- Rapport : les changements d'adresse IP sont réunis par répéteur, sous un seul nom. Le WA850RE apparaissait sous trois noms, dont une MAC tronquée.
+
 ## 0.12.11
 - **Journal d'erreurs de HA vraiment envoyé.** Le fichier `exports/logs/errors.log` était bien écrit, mais la règle « *.log » du `.gitignore` du dépôt l'excluait de chaque envoi. Il est maintenant ajouté quoi qu'il arrive.
 - **Fiabilité des ESPHome (badge, NSPanel…) juste.** Leur capteur « Connecté à Home Assistant » est maintenant la mesure, et « déconnecté » compte comme une coupure. Avant, la fiabilité regardait deux capteurs de diagnostic qui ne passent presque jamais « indisponibles » ensemble : le 23/12, le badge était déconnecté des heures et n'avait que 7 coupures « d'une minute » en 7 jours.
