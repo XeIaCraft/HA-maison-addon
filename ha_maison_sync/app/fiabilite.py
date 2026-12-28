@@ -15,6 +15,8 @@ import time
 import traceback
 from datetime import datetime, timezone
 
+import remise  # noqa: E402 — date de la remise à zéro (0.12.14)
+
 try:
     import sqlite3
 except ImportError:          # Python sans SQLite : l'onglet le dit, le reste de l'application marche
@@ -272,13 +274,18 @@ def cycle(eps):
     return round(m) if m > 0 and len([e for e in ec if abs(e - m) <= m * 0.1]) >= 0.7 * len(ec) else None
 
 
-def analyser(info, eps_app, maintenant, fenetres, extra=None):
+def analyser(info, eps_app, maintenant, fenetres, extra=None, debut=None):
+    """debut (0.12.14) : remise à zéro plus récente que 7 jours → seules comptent les coupures finies après elle ; une panne
+    encore en cours garde sa vraie date de début (« indisponible depuis 6 j »), mais sa durée n'est comptée que depuis la remise."""
     extra = extra or {}
-    fenetre = JOURS * 86400
+    debut = debut if debut and debut > maintenant - JOURS * 86400 else maintenant - JOURS * 86400
+    eps_app = {k: [(d, f) for d, f in eps if f is None or f > debut] for k, eps in eps_app.items()}
+    fenetre = max(3600.0, maintenant - debut)
+    jours = fenetre / 86400
     chroniques = set()
     for k, eps in eps_app.items():
-        dur = sum(((f or maintenant) - deb) for deb, f in eps)
-        if not info[k].get("service") and ((len(eps) >= 10 and dur >= CHRONIQUE_PART * fenetre) or len(eps) >= CHRONIQUE_JOUR * JOURS):
+        dur = sum(((f or maintenant) - max(deb, debut)) for deb, f in eps)
+        if not info[k].get("service") and ((len(eps) >= 10 and dur >= CHRONIQUE_PART * fenetre) or len(eps) >= CHRONIQUE_JOUR * max(1.0, jours)):
             chroniques.add(k)
     evs = grouper({k: v for k, v in eps_app.items() if k not in chroniques}, info)
     general = {}
@@ -289,7 +296,7 @@ def analyser(info, eps_app, maintenant, fenetres, extra=None):
     apps = []
     for k, d in info.items():
         eps = eps_app.get(k) or []
-        dur = [((f or maintenant) - deb) for deb, f in eps]
+        dur = [((f or maintenant) - max(deb, debut)) for deb, f in eps]
         en_cours = next((deb for deb, f in eps if f is None), None)
         apps.append({"nom": d["nom"], "transport": d["transport"], "liaison": NOM_TRANSPORT.get(d["transport"], d["transport"]),
                      "integration": d["integration"], "piece": d.get("piece"), "coupures": len(eps), "avec_d_autres": general.get(k, 0),
@@ -314,16 +321,22 @@ def analyser(info, eps_app, maintenant, fenetres, extra=None):
             bilan[e["nature"]] = bilan.get(e["nature"], 0) + 1
     generaux = [e for e in evs if len(e["cles"]) >= GENERAL]
     paires = [e for e in evs if len(e["cles"]) == 2][-40:]
-    an = {"maj": maintenant, "jours": JOURS, "appareils": apps, "par_liaison": par_tr, "bilan": bilan,
+    an = {"maj": maintenant, "jours": JOURS if jours >= JOURS - 0.01 else round(jours, 1), "debut": debut,
+          "periode": remise.periode(maintenant, JOURS * 86400), "periode_titre": remise.titre(maintenant, JOURS * 86400), "appareils": apps, "par_liaison": par_tr, "bilan": bilan,
           "evenements": [{k: v for k, v in e.items() if k != "cles"} for e in sorted(generaux + paires, key=lambda e: e["debut"])],
           "chroniques": sorted(info[k]["nom"] for k in chroniques),
-          "redemarrages_ha": len([w for w in fenetres if w[2] > maintenant - JOURS * 86400]),
+          "redemarrages_ha": len([w for w in fenetres if w[2] > debut]),
           "resume": {"appareils": len(apps), "stables": len([a for a in apps if not a["coupures"]]),
                      "hors_ligne": [a["nom"] for a in apps if a["en_cours_depuis"] and maintenant - a["en_cours_depuis"] > 600 and not a["service"]],
                      "instables": [a["nom"] for a in apps if a["seul"] >= 5 and not a["service"]],
                      "generaux": sum(bilan.values())}}
     an["recommandations"] = recommandations(an)
     return an
+
+
+def _per(an):
+    """« en 7 jours », ou « depuis la remise à zéro du … » (0.12.14)."""
+    return an.get("periode") or f"en {an.get('jours', JOURS)} jours"
 
 
 def _h(t):
@@ -387,17 +400,17 @@ def recommandations(an):
                 + ", ".join(f"{n} ({c})" for n, c in top) + ".")
 
     if b.get("wifi", 0) >= 2:
-        dire("important", f"{b['wifi']} coupures Wi-Fi générales en {an['jours']} jours (3 appareils Wi-Fi ou plus tombés ensemble, "
+        dire("important", f"{b['wifi']} coupures Wi-Fi générales {_per(an)} (3 appareils Wi-Fi ou plus tombés ensemble, "
                           "appareils chroniques mis à part) : c'est le réseau (box / répéteurs), pas les appareils — voir l'onglet Wi-Fi."
                           + detail("wifi"))
     if b.get("zigbee", 0) >= 2:
-        dire("important", f"{b['zigbee']} décrochages généraux du Zigbee en {an['jours']} jours : Zigbee2MQTT ou la clé Zigbee "
+        dire("important", f"{b['zigbee']} décrochages généraux du Zigbee {_per(an)} : Zigbee2MQTT ou la clé Zigbee "
                           "(rallonge USB 2, loin du Pi et des disques USB 3)." + detail("zigbee"))
     if b.get("mqtt", 0) >= 2:
-        dire("conseil", f"{b['mqtt']} pertes générales des appareils MQTT en {an['jours']} jours : broker Mosquitto redémarré ou surchargé."
+        dire("conseil", f"{b['mqtt']} pertes générales des appareils MQTT {_per(an)} : broker Mosquitto redémarré ou surchargé."
                         + detail("mqtt"))
     if b.get("general", 0) >= 2:
-        dire("conseil", f"{b['general']} coupures touchant des appareils de toutes sortes en {an['jours']} jours (Pi, alimentation, réseau)."
+        dire("conseil", f"{b['general']} coupures touchant des appareils de toutes sortes {_per(an)} (Pi, alimentation, réseau)."
                         + detail("general"))
     for a in an["appareils"]:
         if a["nom"] in r["hors_ligne"]:
@@ -409,7 +422,7 @@ def recommandations(an):
                    "se reconnecte sans cesse (redémarrer l'appareil, vérifier son signal Wi-Fi)") if a.get("cycle_s") else ""
             dire("important" if a["coupures_24h"] else "info",
                  f"« {a['nom']} » ({a['liaison']}) est indisponible {round(a['part_indisponible'] * 100)} % du temps "
-                 f"({a['coupures']} coupures en {an['jours']} jours, dont {a['coupures_24h']} ces dernières 24 h et {a['coupures_6h']} ces "
+                 f"({a['coupures']} coupures {_per(an)}, dont {a['coupures_24h']} ces dernières 24 h et {a['coupures_6h']} ces "
                  f"6 dernières heures){cyc} — {conseil(a)}.")
     n = 0
     for a in an["appareils"]:
@@ -418,16 +431,16 @@ def recommandations(an):
             recent = (f" ; dont {a['coupures_24h']} ces dernières 24 h ({a['coupures_6h']} ces 6 dernières heures)" if a["coupures_24h"]
                       else " ; aucune ces dernières 24 h")
             dire("conseil" if a["coupures_24h"] else "info",
-                 f"« {a['nom']} » ({a['liaison']}) : {a['seul']} coupures à lui seul en {an['jours']} jours "
+                 f"« {a['nom']} » ({a['liaison']}) : {a['seul']} coupures à lui seul {_per(an)} "
                  f"({_duree(a['duree_s'])} au total, la plus longue {_duree(a['plus_longue_s'])}{recent}) — {conseil(a)}.")
     nuage = [a for a in an["appareils"] if a["transport"] == "nuage" and a["seul"] >= 3 and not a.get("chronique")]
     if nuage:
         dire("info", "Appareils « nuage » qui décrochent : " + ", ".join(a["nom"] for a in nuage[:6])
              + " — ils dépendent d'internet et du serveur du fabricant.")
     if an.get("redemarrages_ha", 0) >= 5:
-        dire("info", f"Home Assistant a redémarré {an['redemarrages_ha']} fois en {an['jours']} jours.")
+        dire("info", f"Home Assistant a redémarré {an['redemarrages_ha']} fois {_per(an)}.")
     if not rec and an["appareils"]:
-        dire("info", f"Aucun appareil instable : {r['stables']} sur {r['appareils']} sans aucune coupure en {an['jours']} jours.")
+        dire("info", f"Aucun appareil instable : {r['stables']} sur {r['appareils']} sans aucune coupure {_per(an)}.")
     return rec
 
 
@@ -497,7 +510,7 @@ class Fiabilite:
                 extra = self.extra() if self.extra else {}
             except Exception:  # noqa: BLE001 — facultatif
                 traceback.print_exc()
-            an = analyser(info, eps, maintenant, fen, extra)
+            an = analyser(info, eps, maintenant, fen, extra, debut=remise.active(maintenant, JOURS * 86400))
             an["calcul_s"] = round(time.time() - t0, 1)
             DIR.mkdir(parents=True, exist_ok=True)
             (DIR / "derniere.json").write_text(json.dumps(an, ensure_ascii=False), encoding="utf-8")
@@ -528,7 +541,7 @@ class Fiabilite:
         (d / "fiabilite.json").write_text(json.dumps(an, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         r = an["resume"]
         log(f"🩺 Fiabilité exportée : {r['appareils']} appareils, {r['stables']} sans coupure, {len(r['instables'])} instable(s), "
-            f"{r['generaux']} coupure(s) générale(s) en {an['jours']} jours.")
+            f"{r['generaux']} coupure(s) générale(s) {_per(an)}.")
         return an
 
 

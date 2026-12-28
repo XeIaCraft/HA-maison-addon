@@ -20,14 +20,14 @@ def _duree(s):
 def zigbee_md(an):
     if not an:
         return []
-    L = ["", f"# Zigbee / MQTT — {_h(an.get('maj'))}", ""]
+    L = ["", f"# Zigbee / MQTT — {_h(an.get('maj'))}", "", f"Compteurs de coupures et d'échecs : {an.get('periode_titre') or '7 jours'}.", ""]
     if not an.get("connecte") and not an.get("appareils"):
         return L + [f"Pas de données : {an.get('erreur') or 'connexion au broker en cours'}."]
     p, r = an.get("pont") or {}, an.get("resume") or {}
     L.append(f"Zigbee2MQTT {p.get('version') or '?'} · pont {p.get('etat') or '?'} · coordinateur {p.get('coordinateur') or '?'} "
              f"(firmware {p.get('firmware') or '?'}) · canal {p.get('canal') or '?'} · puissance {p.get('puissance') or '?'} dBm · "
              f"{r.get('en_ligne', 0)}/{r.get('total', 0)} en ligne · {r.get('routeurs', 0)} routeurs, {r.get('terminaux', 0)} sur pile · "
-             f"arrêts du pont 7 j : {p.get('pannes_7j', 0)} · erreurs de l'adaptateur 7 j : {p.get('erreurs_adaptateur_7j', 0)} · "
+             f"arrêts du pont : {p.get('pannes_7j', 0)} · erreurs de l'adaptateur : {p.get('erreurs_adaptateur_7j', 0)} · "
              f"carte du réseau : {_h(an.get('carte_t'))}")
     src = {"broker": "broker MQTT (identifiants du Supervisor)", "ha": "écoute par Home Assistant (WebSocket)",
            "anonyme": "broker MQTT sans identifiants"}.get(an.get("source"))
@@ -35,11 +35,11 @@ def zigbee_md(an):
         L.append(f"Connexion : {src}" + (f" — identifiants du Supervisor : {an['service_mqtt']}" if an.get("service_mqtt") else ""))
     b = an.get("broker") or {}
     if b:
-        L.append(f"Broker : {b.get('version') or '?'} · clients {b.get('clients/connected') or '?'} · redémarrages 7 j : "
+        L.append(f"Broker : {b.get('version') or '?'} · clients {b.get('clients/connected') or '?'} · redémarrages : "
                  f"{b.get('redemarrages_7j', 0)} · messages perdus : {b.get('publish/messages/dropped') or '0'}")
     L += ["", "## Conclusions", ""] + [f"- **{x['niveau']}** — {x['texte']}" for x in an.get("recommandations") or []]
-    L += ["", "## Appareils Zigbee", "", "| Nom | Type | Modèle | État | LQI (moy. 24 h / min 7 j) | Pile | Coupures 7 j | Hors ligne 7 j | "
-          "Échecs d'envoi 7 j | Parent (LQI) | Relais | Dernier message |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    L += ["", "## Appareils Zigbee", "", "| Nom | Type | Modèle | État | LQI (moy. 24 h / min 7 j) | Pile | Coupures (période) | Hors ligne (période) | "
+          "Échecs d'envoi (période) | Parent (LQI) | Relais | Dernier message |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     ordre = sorted(an.get("appareils") or [], key=lambda a: (a.get("dispo") != "offline", -a.get("coupures_7j", 0), -a.get("echecs_7j", 0), a["nom"]))
     for a in ordre:
         parent = (a.get("parent") or "—") + (f" ({a['lqi_parent']})" if a.get("lqi_parent") is not None else "")
@@ -56,7 +56,7 @@ def zigbee_md(an):
         L += [f"| {x['nom']} | {x['par_h']} | {x['pire_h']} | {x['messages_24h']} |" for x in tr.get("appareils") or []]
     st = an.get("statuts") or []
     if st:
-        L += ["", "## Autres appareils MQTT (dernière volonté)", "", "| Sujet | État | Coupures 24 h | Coupures 7 j | Hors ligne 7 j |", "|---|---|---|---|---|"]
+        L += ["", "## Autres appareils MQTT (dernière volonté)", "", "| Sujet | État | Coupures 24 h | Coupures (période) | Hors ligne (période) |", "|---|---|---|---|---|"]
         L += [f"| {s['sujet']} | {s.get('etat') or '?'} | {s.get('coupures_24h', 0)} | {s.get('coupures_7j', 0)} | {_duree(s.get('hors_ligne_7j_s'))} |" for s in st]
     return L
 
@@ -64,7 +64,7 @@ def zigbee_md(an):
 def fiabilite_md(an):
     if not an:
         return []
-    L = ["", f"# Fiabilité des appareils (historique de HA, {an.get('jours', 7)} jours) — {_h(an.get('maj'))}", ""]
+    L = ["", f"# Fiabilité des appareils (historique de HA, {an.get('periode_titre') or str(an.get('jours', 7)) + ' jours'}) — {_h(an.get('maj'))}", ""]
     if not an.get("appareils"):
         return L + [f"Pas encore calculée : {an.get('erreur') or 'premier calcul 2 min après le démarrage'}."]
     r, b = an.get("resume") or {}, an.get("bilan") or {}

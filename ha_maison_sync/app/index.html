@@ -106,7 +106,9 @@
     <div class="card tile" data-go="charge" id="tPi"><h2><span class="dot"></span>Charge du Pi</h2><div class="mut">Chargement…</div></div>
     <div class="card tile" data-go="fiab" id="tFiab"><h2><span class="dot"></span>Fiabilité</h2><div class="mut">Chargement…</div></div>
   </div>
-  <div class="card"><h2>Conclusions <span class="mut small" id="apRecN"></span></h2><div id="apRec" class="mut">Chargement…</div></div>
+  <div class="card"><h2>Conclusions <span class="mut small" id="apRecN"></span></h2><div id="apRec" class="mut">Chargement…</div>
+    <div class="row" style="margin-top:10px"><button id="bRemise" class="sec small" title="Après un changement du réseau (point d'accès, répéteur déplacé…)">🧹 Repartir de zéro</button>
+      <span id="apPeriode" class="mut small"></span></div></div>
 </section>
 
 <!-- ───── Synchro ───── -->
@@ -169,6 +171,7 @@
     <div class="row">
       <button id="bNetScan" class="sec small">🔍 Analyser le réseau maintenant</button>
       <button id="bNetDebit" class="sec small">⚡ Tester le débit internet</button>
+      <button class="sec small bRemise" title="Après un changement du réseau (point d'accès, répéteur déplacé…)">🧹 Repartir de zéro</button>
       <span id="netHead" class="mut small"></span>
     </div>
     <div class="mut small" style="margin-top:8px">Surveille en continu la box, les répéteurs, les appareils et internet (un essai toutes les 15 s), repère qui passe par quel répéteur et écoute les canaux Wi-Fi.
@@ -419,13 +422,13 @@ async function apLoad(){
       const it = n.internet || {}, b = n.bilan_7j || {};
       const lv = it.pertes_pct == null ? '' : it.pertes_pct < 1 ? 'ok' : it.pertes_pct < 5 ? 'warn' : 'ko';
       setTile('#tNet', 'Internet', lv, '<div class="big">'+pct(it.pertes_pct)+'</div><div class="sub">de pertes sur 24 h'+(it.latence_ms != null ? ' · '+num(it.latence_ms)+' ms' : '')+'</div>'
-        + '<div class="sub">Coupures 7 j : box '+(b.box||0)+' · internet '+(b.internet||0)+'</div>'
+        + '<div class="sub">Coupures ('+esc(r.periode_titre || '7 jours')+') : box '+(b.box||0)+' · internet '+(b.internet||0)+'</div>'
         + '<div class="sub">Débit : '+(n.debit && n.debit.mbps != null ? '<b>'+num(n.debit.mbps)+' Mbit/s</b> ('+hhmm(n.debit.t)+')' : '—')+'</div>');
       chip('net', 'Internet', lv, it.pertes_pct != null ? pct(it.pertes_pct) : '');
       const cw = (b.wifi||0) + (b.wifi_box||0), reps = Object.values(b.repeteurs||{}).reduce((a, x) => a + x, 0);
       const lw = !n.decouverte ? '' : (cw + reps) === 0 ? 'ok' : (cw + reps) <= 3 ? 'warn' : 'ko';
       const pa = (n.points_acces||[]).map(p => esc(p.nom)+' <span class="mut">('+p.clients+')</span>').join(' · ');
-      setTile('#tWifi', 'Wi-Fi', lw, '<div class="big">'+(cw + reps)+' coupure(s)</div><div class="sub">générales ou de répéteur, 7 jours</div>'
+      setTile('#tWifi', 'Wi-Fi', lw, '<div class="big">'+(cw + reps)+' coupure(s)</div><div class="sub">générales ou de répéteur, '+esc(r.periode_titre || '7 jours')+'</div>'
         + '<div class="sub">'+(pa || 'Points d\'accès : analyse en cours…')+'</div>'
         + (n.faibles && n.faibles.length ? '<div class="sub warn">Signal faible : '+esc(n.faibles.slice(0,3).join(', '))+'</div>' : ''));
       chip('wifi', 'Wi-Fi', lw, n.decouverte ? String(cw + reps) : '');
@@ -458,13 +461,15 @@ async function apLoad(){
       const rs = f.resume;
       const lf = !rs ? '' : (rs.hors_ligne||[]).length ? 'ko' : (rs.instables||[]).length || rs.generaux >= 2 ? 'warn' : 'ok';
       setTile('#tFiab', 'Fiabilité', lf, !rs ? '<div class="sub">'+esc(f.erreur || (f.travail ? 'Calcul en cours…' : 'Premier calcul 2 min après le démarrage.'))+'</div>'
-        : '<div class="big">'+rs.stables+' / '+rs.appareils+'</div><div class="sub">appareils sans aucune coupure en '+(f.jours||7)+' jours</div>'
+        : '<div class="big">'+rs.stables+' / '+rs.appareils+'</div><div class="sub">appareils sans aucune coupure, '+esc(r.periode_titre || ((f.jours||7)+' jours'))+'</div>'
         + ((rs.hors_ligne||[]).length ? '<div class="sub ko">Indisponibles : '+esc(rs.hors_ligne.slice(0,3).join(', '))+(rs.hors_ligne.length > 3 ? '…' : '')+'</div>' : '')
         + ((f.pires||[]).length ? '<div class="sub">Les plus instables : '+f.pires.slice(0,3).map(a => esc(a.nom)+' ('+a.seul+')').join(', ')+'</div>' : '')
         + (rs.generaux ? '<div class="sub warn">'+rs.generaux+' coupure(s) générale(s)</div>' : ''));
       chip('fiab', 'Fiabilité', lf, rs ? String((rs.hors_ligne||[]).length + (rs.instables||[]).length) : '');
     } else setTile('#tFiab', 'Fiabilité', '', '<div class="sub">Diagnostic de fiabilité désactivé.</div>');
     const rec = r.recommandations || [];
+    $('#apPeriode').textContent = r.remise ? 'Compteurs remis à zéro le '+hhmm(r.remise)+' : les conclusions ne parlent que de ce qui s\'est passé depuis.'
+      : 'Après un changement du réseau, efface les 7 derniers jours (coupures, canaux, adresses) ; tes réglages sont gardés.';
     const imp = rec.filter(x => x.niveau !== 'info');
     $('#apRecN').textContent = rec.length ? '('+rec.length+')' : '';
     const vis = apTout ? rec : (imp.length ? imp : rec).slice(0, 8);
@@ -599,7 +604,7 @@ function netTop(r){
     + freqs.map(f => '<option value="'+f[0]+'"'+(f[0] === da.heures ? ' selected' : '')+'>'+f[1]+'</option>').join('') + '</select>'
     + '<span class="mut small">'+(da.heures ? 'prochain : '+(da.prochain ? hhmm(da.prochain) : '—') : 'le bouton « Tester le débit » marche toujours')+'</span></div>';
   h += card('Débit et pertes par point d\'accès', freqSel + (d.length ? '<ul class="rec">' + d.map(x => '<li><span>⚡</span><span>'+hhmm(x.t)+' : '+(x.mbps != null ? '<b>'+num(x.mbps)+' Mbit/s</b>'+(x.source ? ' <span class="mut small">('+esc(x.source)+')</span>' : '') : '<span class="ko">échec</span> '+esc(x.erreur || ''))+'</span></li>').join('') + '</ul>' : '<div class="mut">Pas encore de mesure de débit.</div>')
-     + (txRows.length ? '<details><summary>Pertes par point d\'accès (7 jours)</summary>' + tbl(['Appareil', 'Point d\'accès', 'Heures', 'Pertes', 'Coupures', 'Par heure'], txRows.map(([n, ap, x]) => '<tr><td>'+(n.startsWith('<b>') ? n : esc(n))+'</td><td>'+esc(ap)+'</td><td>'+num(x.heures)+'</td><td>'+pct(x.pertes_pct)+'</td><td>'+x.coupures+'</td><td>'+(x.coupures_h != null ? num(x.coupures_h) : '—')+'</td></tr>')) + '</details>' : '')
+     + (txRows.length ? '<details><summary>Pertes par point d\'accès ('+esc(r.periode_titre || '7 jours')+')</summary>' + tbl(['Appareil', 'Point d\'accès', 'Heures', 'Pertes', 'Coupures', 'Par heure'], txRows.map(([n, ap, x]) => '<tr><td>'+(n.startsWith('<b>') ? n : esc(n))+'</td><td>'+esc(ap)+'</td><td>'+num(x.heures)+'</td><td>'+pct(x.pertes_pct)+'</td><td>'+x.coupures+'</td><td>'+(x.coupures_h != null ? num(x.coupures_h) : '—')+'</td></tr>')) + '</details>' : '')
      + ((r.journal || []).length ? '<details><summary>Journal du diagnostic</summary><pre>'+esc(r.journal.join('\n'))+'</pre></details>' : ''));
   $('#netBody').className = 'grid2'; $('#netBody').innerHTML = h;
   const fq = $('#netDebitFreq'); if (fq) fq.onchange = async () => { const r3 = await api('api/reseau/debit_frequence', {heures: Number(fq.value)}); $('#netHead').insertAdjacentHTML('afterbegin', '<span class="pill">'+esc(r3.message || r3.error || '')+'</span>'); setTimeout(() => netLoad(false), 800); };
@@ -640,6 +645,14 @@ function netDevs(r){
   };
 }
 $('#bNetScan').onclick = async () => { const r = await api('api/reseau/analyser', {}); $('#netHead').insertAdjacentHTML('afterbegin', '<span class="pill">'+esc(r.message || r.error || '')+'</span>'); setTimeout(() => netLoad(false), 1500); };
+async function remiseZero(){
+  if(!confirm("Repartir de zéro ?\n\nEfface l'historique des 7 derniers jours : coupures, changements de canal et d'adresse, pertes par point d'accès (Wi-Fi), compteurs Zigbee / MQTT, et la fiabilité repart de maintenant. Les compteurs de coupures de HA aussi, s'ils existent.\n\nGardés : noms, rôles, positions sur la carte, test de débit.\n\nÀ faire après un changement du réseau (point d'accès, répéteur déplacé…).")) return;
+  const r = await api('api/remise', {});
+  alert(r.message || r.error);
+  apLoad(); setTimeout(() => netLoad(false), 1500);
+}
+$('#bRemise').onclick = remiseZero;
+document.querySelectorAll('.bRemise').forEach(b => b.onclick = remiseZero);
 $('#bNetDebit').onclick = async () => { const r = await api('api/reseau/debit', {}); alert(r.message || r.error); setTimeout(() => netLoad(false), 1500); };
 loaders.wifi = c => netLoad(c);
 
@@ -678,9 +691,9 @@ async function zbLoad(){
     + '<td>'+lq(a)+'</td><td class="'+(a.batterie != null && a.batterie <= 15 ? 'warn' : '')+'">'+(a.batterie != null ? a.batterie+' %' : '—')+'</td>'
     + '<td>'+a.coupures_7j+(a.hors_ligne_7j_s ? ' <span class="mut small">('+dur(a.hors_ligne_7j_s)+')</span>' : '')+'</td><td>'+a.echecs_7j+'</td>'
     + '<td>'+esc(a.parent || '—')+(a.lqi_parent != null ? ' <span class="mut small">('+a.lqi_parent+')</span>' : '')+'</td><td>'+hhmm(a.dernier)+'</td></tr>');
-  let hz = card('Appareils Zigbee ('+apps.length+')', rows.length ? tbl(['Nom', 'Type', 'État', 'LQI 24 h', 'Pile', 'Coupures 7 j', 'Échecs d\'envoi', 'Parent (LQI)', 'Dernier message'], rows) : '<div class="mut">Pas encore de liste (Zigbee2MQTT publie bridge/devices au démarrage).</div>');
+  let hz = card('Appareils Zigbee ('+apps.length+')', rows.length ? tbl(['Nom', 'Type', 'État', 'LQI 24 h', 'Pile', 'Coupures ('+esc(r.periode_titre || '7 j')+')', 'Échecs d\'envoi', 'Parent (LQI)', 'Dernier message'], rows) : '<div class="mut">Pas encore de liste (Zigbee2MQTT publie bridge/devices au démarrage).</div>');
   const st = r.statuts || [];
-  const hs = st.length ? card('Autres appareils MQTT', tbl(['Sujet', 'État', 'Coupures 24 h', 'Coupures 7 j', 'Hors ligne 7 j'], st.map(s => '<tr class="'+(s.etat === 'offline' ? 'bad' : s.coupures_7j >= 5 ? 'meh' : '')+'"><td><code>'+esc(s.sujet)+'</code></td><td>'+esc(s.etat === 'offline' ? 'hors ligne' : 'en ligne')+'</td><td>'+s.coupures_24h+'</td><td>'+s.coupures_7j+'</td><td>'+dur(s.hors_ligne_7j_s)+'</td></tr>'))) : '';
+  const hs = st.length ? card('Autres appareils MQTT', tbl(['Sujet', 'État', 'Coupures 24 h', 'Coupures ('+esc(r.periode_titre || '7 j')+')', 'Hors ligne'], st.map(s => '<tr class="'+(s.etat === 'offline' ? 'bad' : s.coupures_7j >= 5 ? 'meh' : '')+'"><td><code>'+esc(s.sujet)+'</code></td><td>'+esc(s.etat === 'offline' ? 'hors ligne' : 'en ligne')+'</td><td>'+s.coupures_24h+'</td><td>'+s.coupures_7j+'</td><td>'+dur(s.hors_ligne_7j_s)+'</td></tr>'))) : '';
   $('#zbBody').className = ''; $('#zbBody').innerHTML = '<div class="grid2">'+h+'</div><div style="margin-top:14px">'+hz+'</div>'+(hs ? '<div style="margin-top:14px">'+hs+'</div>' : '');
   if(tab === 'zigbee') zbTimer = setTimeout(zbLoad, r.carte_en_cours ? 5000 : 30000);
 }

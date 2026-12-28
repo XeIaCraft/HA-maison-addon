@@ -37,6 +37,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 import cameras  # noqa: E402 — module voisin (caméras de Frigate)
+import remise  # noqa: E402 — date de la remise à zéro (0.12.14)
 
 DATA = pathlib.Path(os.environ.get("HA_MAISON_DATA", "/data"))
 DIR = DATA / "reseau"
@@ -952,6 +953,15 @@ NOM_MAC = re.compile(r"^(?:[0-9a-f]{2}[:-]?){5}[0-9a-f]{2}$", re.I)
 NOM_IP = re.compile(r"^(?:ip-?)?\d{1,3}(?:[.-]\d{1,3}){3}$", re.I)
 
 
+NOM_GENERIQUE = re.compile(r"^(?:wps |wireless |wi-?fi |wlan )?(?:access ?point|ap|router|routeur|repeater|range extender|extender)$", re.I)
+
+
+def fab_court(f):
+    """« BrosTrend Technology LLC » → « BrosTrend » (premier mot utile du fabricant)."""
+    m = re.match(r"\s*([A-Za-z0-9][\w&+-]*)", f or "")
+    return m.group(1) if m and m.group(1).lower() not in ("the", "shenzhen", "guangdong", "zhejiang", "unknown") else None
+
+
 def nom_utile(n):
     """26/12 : la box nommait l'adaptateur eBUS par sa MAC (« 34-cd-b0-… ») : un tel nom ne dit rien, on prend la suite."""
     return bool(n) and not NOM_MAC.match(n) and not NOM_IP.match(n)
@@ -1024,6 +1034,9 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
         nom, source = None, None
         if d:
             nom, source = d["nom"], "HA"
+        elif u.get("friendlyName") and NOM_GENERIQUE.match(u["friendlyName"].strip()) and fab_court(u.get("manufacturer") or fab.nom(mac)):
+            # 0.12.14 : « WPS Access Point » (BrosTrend en point d'accès, 28/12) ne dit pas de quel appareil il s'agit
+            nom, source = "Point d'accès " + fab_court(u.get("manufacturer") or fab.nom(mac)), "UPnP + fabricant"
         elif u.get("friendlyName"):
             nom, source = u["friendlyName"], "UPnP"
         elif dns.get(ip) and nom_utile(dns[ip].split(".")[0]):
@@ -1123,7 +1136,15 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
         if a["role"] == "box" or a.get("virtuel"):
             continue
         if a["role"] == "repeteur":
-            a["via"], a["raison_via"] = (box or {}).get("cle"), "liaison du répéteur vers la box"
+            if seul_ap and a["cle"] == seul_ap["cle"]:
+                # 0.12.14 : la box n'émet plus le réseau de la maison et il est le seul à garder les MAC → il est relié à la
+                # box par CÂBLE (28/12 : BrosTrend en point d'accès) ; pas de « saut Wi-Fi » à lui reprocher.
+                a["via"], a["cable"] = (box or {}).get("cle"), True
+                a["raison_via"] = "relié à la box par câble (Wi-Fi de la box coupé : c'est lui qui émet le réseau de la maison)"
+            elif seul_ap:
+                a["via"], a["raison_via"] = seul_ap["cle"], f"répète « {seul_ap['nom']} » (Wi-Fi de la box coupé)"
+            else:
+                a["via"], a["raison_via"] = (box or {}).get("cle"), "liaison du répéteur vers la box"
             continue
         b = a["bssid"]
         x = ap_de_bssid(b) if b else None
@@ -1154,6 +1175,7 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
     for ap in aps:
         clients = [a["cle"] for a in apps if a["via"] == ap["cle"] and a["role"] not in ("box", "repeteur")]
         points_acces.append({"cle": ap["cle"], "nom": ap["nom"], "role": ap["role"], "ip": ap["ip"], "mac": ap["mac"], "modele": ap["modele"],
+                             "cable": bool(ap.get("cable")), "via": ap.get("via"), "via_nom": ap.get("via_nom"),
                              "fabricant": ap["fabricant"], "traduit_mac": ap["mac"] in partagees, "virtuel": bool(ap.get("virtuel")),
                              "bssids": [dict(_avec_canal(p), autre_reseau=not est_maison(p.get("ssid"), maison))
                                         for p in points if aps_bssid.get(p["bssid"]) == ap["cle"]], "clients": clients})
@@ -1387,7 +1409,7 @@ def evenements(mesures, cibles, t, duree=GARDE_S):
             nature, quoi = "internet", "Internet seul (box joignable) : opérateur"
         elif len(reps) == 1 or (not reps and len(apps) >= 2 and via_seul and type_via != "box"):
             ap = reps[0]["nom"] if reps else ((cibles.get(via_seul) or {}).get("nom") or "point d'accès inconnu")
-            nature, quoi = "repeteur", f"Répéteur « {ap} » : il décroche avec ses appareils"
+            nature, quoi = "repeteur", f"Point d'accès « {ap} » : il décroche avec ses appareils"
         elif len(apps) >= 2 and type_via == "box":
             nature, quoi = "wifi_box", "Wi-Fi de la box : ses appareils décrochent, la box répond par câble"
         elif len(locaux) >= 3:
@@ -1564,10 +1586,20 @@ def recommandations(an):
 
     w = an.get("wifi") or {}
     bilan = an.get("bilan_7j") or {}
+    per = an.get("periode") or "en 7 jours"          # 0.12.14 : « depuis la remise à zéro du … » après un changement du réseau
     pa = an.get("points_acces") or []
     apps = an.get("appareils") or []
     reps = [p for p in pa if p["role"] == "repeteur"]
     box = next((p for p in pa if p["role"] == "box"), None)
+    par_nom = {p["nom"]: p for p in pa}
+    cables = [p for p in pa if p.get("cable")]
+    cles_cable = {p.get("cle") for p in cables} - {None}
+
+    def amont(p):
+        """Ce que le répéteur répète : la box, ou le point d'accès câblé quand le Wi-Fi de la box est coupé (0.12.14)."""
+        q = next((x for x in pa if p.get("via") and x.get("cle") == p.get("via")), None)
+        return f"« {q['nom']} »" if q and q.get("role") != "box" else "la box"
+
     if w.get("erreur"):
         dire("info", "Canaux Wi-Fi inconnus : le Pi ne peut pas scanner (" + w["erreur"] + "). Active sa puce Wi-Fi "
              "(Paramètres → Système → Réseau → wlan0) — inutile de la connecter : elle sert seulement à écouter les réseaux.")
@@ -1585,7 +1617,7 @@ def recommandations(an):
         r = an["box_reconnexions"]
         dire("conseil", f"La connexion internet de la box a redémarré {len(r)} fois (dernière : {_heure(r[-1])}).")
     if bilan.get("internet"):
-        dire("conseil", f"Internet coupé {bilan['internet']} fois en 7 jours alors que la box répondait : côté opérateur.")
+        dire("conseil", f"Internet coupé {bilan['internet']} fois {per} alors que la box répondait : côté opérateur.")
     sat = an.get("saturation") or {}
     canaux_box = {b.get("canal") for p in pa for b in p.get("bssids") or [] if not b.get("autre_reseau")}
     for o in sat.get("occupation") or []:
@@ -1607,10 +1639,16 @@ def recommandations(an):
                                                                          for o in occ_maison) + ") : pas de saturation de l'air.")
     for ap, x in (sat.get("latence") or {}).items():
         li, cl = x.get("liaison") or {}, x.get("appareils") or {}
-        if li and li["part_lente_pct"] >= 10:
-            dire("conseil", f"Liaison « {ap} » ↔ box encombrée {fr(li['part_lente_pct'])} % du temps (latence du répéteur habituellement "
-                 f"{fr(li['latence_mediane_ms'])} ms, la pire vers {li['pire_heure']} h : {fr(li['pire_heure_ms'])} ms) : beaucoup de trafic "
-                 "passe par lui, ou le signal vers la box faiblit.")
+        if li and li["part_lente_pct"] >= 10 and ap in par_nom:      # 0.12.14 : point d'accès disparu (remis à zéro) → rien
+            q = par_nom[ap]
+            if q.get("cable"):
+                dire("conseil", f"« {ap} » (relié par câble) répond lentement {fr(li['part_lente_pct'])} % du temps (habituellement "
+                     f"{fr(li['latence_mediane_ms'])} ms, la pire vers {li['pire_heure']} h : {fr(li['pire_heure_ms'])} ms) : il est très "
+                     "chargé à ces heures-là (beaucoup d'appareils ou de streaming).")
+            else:
+                dire("conseil", f"Liaison « {ap} » ↔ {amont(q)} encombrée {fr(li['part_lente_pct'])} % du temps (latence du répéteur "
+                     f"habituellement {fr(li['latence_mediane_ms'])} ms, la pire vers {li['pire_heure']} h : {fr(li['pire_heure_ms'])} ms) : "
+                     f"beaucoup de trafic passe par lui, ou le signal vers {amont(q)} faiblit.")
         if cl and cl["part_chargee_pct"] >= 5:
             h = ", ".join(f"{k} h" for k, _ in cl["heures"])
             dire("conseil", f"Appareils de « {ap} » ralentis ensemble {fr(cl['part_chargee_pct'])} % du temps (surtout vers {h}) : son Wi-Fi "
@@ -1622,7 +1660,7 @@ def recommandations(an):
     for nom, lst in groupes_changements_ip(an.get("changements_ip") or [], apps):
         chip[nom] = lst
     for nom, lst in chip.items():
-        dire("conseil", f"« {nom} » a changé d'adresse IP {len(lst)} fois en 7 jours (dernière : {_heure(lst[-1][0])}, {lst[-1][2]} → "
+        dire("conseil", f"« {nom} » a changé d'adresse IP {len(lst)} fois {per} (dernière : {_heure(lst[-1][0])}, {lst[-1][2]} → "
              f"{lst[-1][3]}) : il a sans doute redémarré (coupure de courant, surchauffe dans un placard, plantage) ; ses appareils "
              "décrochent alors 1 à 2 min. S'il recommence, vérifie qu'il ne chauffe pas et débranche-le 30 s.")
     faibles = set()
@@ -1632,11 +1670,16 @@ def recommandations(an):
         ev = (bilan.get("repeteurs") or {}).get(p["nom"], 0)
         if (st.get("pertes_pct") or 0) >= 1 or (st.get("coupures") or 0) >= 3 or ev >= 3:
             faibles.add(p["nom"])
-            dire("important", f"« {p['nom']} » est un maillon faible : {ev} coupure(s) avec ses appareils en 7 jours, "
-                 f"{fr(st.get('pertes_pct'))} % de pertes et {st.get('coupures', 0)} coupure(s) de lui-même ces dernières 24 h "
-                 f"({n_cli} appareil(s) passent par lui). Le relier à la "
-                 "box par câble (mode « point d'accès ») ou le sortir du placard, à mi-chemin de la box, supprimerait le saut Wi-Fi "
-                 "fragile entre lui et la box.")
+            debut = (f"« {p['nom']} » est un maillon faible : {ev} coupure(s) avec ses appareils {per}, "
+                     f"{fr(st.get('pertes_pct'))} % de pertes et {st.get('coupures', 0)} coupure(s) de lui-même ces dernières 24 h "
+                     f"({n_cli} appareil(s) passent par lui).")
+            if p.get("cable"):                      # 0.12.14 : relié par câble → pas de saut Wi-Fi à lui reprocher
+                dire("important", debut + " Il est relié à la box par câble : ce n'est pas le Wi-Fi entre eux, mais lui-même "
+                     "(alimentation, chauffe dans un placard, câble ou port de la box) : débranche-le 30 s, essaie un autre câble.")
+            else:
+                am = amont(p)
+                dire("important", debut + f" Le relier à {am} par câble (mode « point d'accès ») ou le rapprocher de {am} "
+                     f"(à mi-chemin, hors d'un placard) supprimerait le saut Wi-Fi fragile entre lui et {am}.")
         elif st.get("mesures"):
             dire("info", f"« {p['nom']} » : {fr(st.get('pertes_pct'))} % de pertes, {st.get('coupures', 0)} coupure(s) en 24 h, "
                  f"{n_cli} appareil(s) passent par lui.")
@@ -1653,8 +1696,8 @@ def recommandations(an):
             comp = f", contre {fr(ref['pertes_pct'])} % sur les autres points d'accès" if ref else ""
             dire("important", f"« {p['nom']} » répond lui-même sans faute mais perd ses appareils : {fr(x['pertes_pct'])} % de pertes chez "
                  f"eux ({fr(x['coupures_h'])} coupure(s) par heure){comp}, sur {fr(x['heures'])} h de mesures. Ce n'est pas sa liaison "
-                 "vers la box : c'est sa gestion des appareils (répéteur qui remplace les MAC). Éloigne-lui ses appareils (point d'accès "
-                 "imposé dans leur firmware) ou remplace-le.")
+                 "vers la box : c'est sa gestion des appareils" + (" (répéteur qui remplace les MAC)" if p.get("traduit_mac") else "")
+                 + ". Éloigne-lui ses appareils (point d'accès imposé dans le firmware des ESPHome) ou remplace-le.")
     for nom, par in sorted((taux.get("appareils") or {}).items()):   # appareil qui décroche plus sur un point d'accès
         ok_ = {k: v for k, v in par.items() if v["heures"] >= 2 and k != "point d'accès inconnu"}
         if len(ok_) < 2:
@@ -1683,16 +1726,18 @@ def recommandations(an):
                  "n'apparaît pas sur le réseau (éteint, ou nouvelle adresse que HA ignore).")
     ch = an.get("changements_canal") or []
     if bilan.get("wifi_box", 0) + bilan.get("wifi", 0) >= 3:
-        dire("important", f"{bilan.get('wifi_box', 0) + bilan.get('wifi', 0)} coupures du Wi-Fi en 7 jours avec la box joignable par câble"
-             + (f" ; les points d'accès de la maison ont changé de canal {len(ch)} fois" if ch else "") +
-             ". Le canal de la box ne se règle pas : la solution durable est de relier un répéteur à la box par câble, en mode point "
-             "d'accès, et de couper le Wi-Fi de la box. On choisit alors le canal soi-même.")
+        dire("important", f"{bilan.get('wifi_box', 0) + bilan.get('wifi', 0)} coupures du Wi-Fi {per} avec la box joignable par câble"
+             + (f" ; les points d'accès de la maison ont changé de canal {len(ch)} fois" if ch else "")
+             + (f". « {cables[0]['nom']} » est déjà relié à la box par câble : vérifie qu'il garde un canal FIXE (pas « auto ») et "
+                "20 MHz en 2,4 GHz (onglet Wi-Fi), et son alimentation." if cables else
+                ". Le canal de la box ne se règle pas : la solution durable est de relier un répéteur à la box par câble, en mode point "
+                "d'accès, et de couper le Wi-Fi de la box. On choisit alors le canal soi-même."))
     elif ch:
-        dire("conseil", f"Les points d'accès de la maison ont changé de canal {len(ch)} fois en 7 jours (dernier : {_heure(ch[-1][0])}) : "
+        dire("conseil", f"Les points d'accès de la maison ont changé de canal {len(ch)} fois {per} (dernier : {_heure(ch[-1][0])}) : "
              "à chaque changement, les appareils décrochent quelques secondes.")
     for nom, n in sorted((bilan.get("seuls") or {}).items(), key=lambda kv: -kv[1])[:4]:
         if n >= 5:
-            dire("conseil", f"« {nom} » décroche souvent seul ({n} fois en 7 jours) : le problème est près de lui (emplacement, antenne, "
+            dire("conseil", f"« {nom} » décroche souvent seul ({n} fois {per}) : le problème est près de lui (emplacement, antenne, "
                  "alimentation), pas le réseau entier.")
     cle_box = (box or {}).get("cle")
     for a in apps:
@@ -1704,7 +1749,10 @@ def recommandations(an):
         if est_tele(a):
             st = a.get("stat") or {}
             mesure = f" (latence moyenne {fr(st['latence_ms'])} ms, {fr(st.get('pertes_pct'))} % de pertes)" if st.get("latence_ms") is not None else ""
-            if a.get("via") and a["via"] != cle_box:
+            if a.get("via") and a["via"] in cles_cable:
+                dire("conseil", f"« {a['nom']} » passe par « {a.get('via_nom') or '?'} », relié à la box par câble{mesure} : pas de saut "
+                     "Wi-Fi entre eux. Pour le streaming, un câble Ethernet direct vers la box reste le plus sûr.")
+            elif a.get("via") and a["via"] != cle_box:
                 dire("important", f"« {a['nom']} » passe par « {a.get('via_nom') or '?'} » et non par la box{mesure} : collée à la box, elle subit le "
                      "saut Wi-Fi du répéteur. Un câble Ethernet vers la box règle le problème ; à défaut, éteindre et rallumer la télé "
                      "pour qu'elle se reconnecte à la box.")
@@ -1830,6 +1878,27 @@ class Diagnostic:
         with self.verrou:
             _ecrire(DIR / "etat.json", self.etat)
             _ecrire(DIR / "mesures.json", self.mesures)
+
+    # — 0.12.14 : remise à zéro après un changement du réseau (28/12 : point d'accès câblé, Wi-Fi de la box coupé) —
+    # Effacé : mesures (pertes, latences, coupures, pertes par point d'accès), changements de canal / d'adresse / de point
+    # d'accès, reconnexions de la box, occupation des canaux, appareils vus seulement dans les 24 h (répéteur « fantôme »),
+    # appareils classés « ne se laisse pas mesurer ». Gardé : choix de l'utilisateur (noms, rôles, carte), tests de débit
+    # (la ligne n'a pas changé), MAC des caméras, adresses des appareils de HA.
+    HISTORIQUE = ("vus", "absents", "methodes", "changements_canal", "changements_ap", "changements_ip", "box_reconnexions",
+                  "occupation", "survey_brut", "survey_t", "survey_erreur")
+
+    def remettre_a_zero(self):
+        with self.verrou:
+            for k in self.HISTORIQUE:
+                self.etat.pop(k, None)
+            self.etat["arp_avant"] = sorted(self.etat.get("arp") or {})
+            self.mesures = {}
+            self.vivants = {}
+            self.veille = {}
+        self.sauver()
+        if self._prochain:
+            self._prochain["decouverte"] = time.time()     # nouvelle analyse tout de suite : le répéteur fantôme disparaît
+        self.noter("🧹 Remise à zéro : historique des coupures, canaux et adresses effacé (réglages gardés).")
 
     def _sel(self):
         f = DIR / "sel"
@@ -2336,6 +2405,7 @@ class Diagnostic:
                   "decouverte": e.get("decouverte"), "ssid_maison": maison, "traduction_mac": d.get("traduction_mac"),
                   "points_acces": pa, "bssid_sans_appareil": d.get("bssid_sans_appareil", []), "appareils": apps, "wifi": w,
                   "internet": resume_stat(self.mesures.get("internet", {}), t), "hors_reseau": hors,
+                  "periode": remise.periode(t), "periode_titre": remise.titre(t), "remise": remise.active(t),
                   "evenements": ev[-80:], "bilan_7j": bilan, "par_point_d_acces": taux_par_ap(self.mesures, noms_ap, t), "changements_canal": e.get("changements_canal", []),
                   "changements_ap": e.get("changements_ap", [])[-30:], "changements_ip": e.get("changements_ip", []),
                   "saturation": {"latence": encombrement(self.mesures, infos, t), "occupation": resume_occupation(e.get("occupation") or [], t),
@@ -2481,14 +2551,14 @@ def rapport_md(an):
         L += ["", "Autres appareils (téléphones, ordinateurs… non détaillés) : " + ", ".join(f"{k} : {v}" for k, v in sorted(autres.items()))]
     taux = an.get("par_point_d_acces") or {}
     if taux.get("points") or taux.get("appareils"):
-        L += ["", "## Pertes par point d'accès (7 jours, appareils suivis)", "", "| Appareil | Point d'accès | Heures | Pertes | Coupures | Coupures / h |",
+        L += ["", "## Pertes par point d'accès (" + (an.get("periode_titre") or "7 jours") + ", appareils suivis)", "", "| Appareil | Point d'accès | Heures | Pertes | Coupures | Coupures / h |",
               "|---|---|---|---|---|---|"]
         for nom, par in sorted((taux.get("appareils") or {}).items()):
             for ap, x in sorted(par.items()):
                 L.append(f"| {nom} | {ap} | {fr(x['heures'])} | {fr(x['pertes_pct'])} % | {x['coupures']} | {fr(x['coupures_h'])} |")
         for ap, x in sorted((taux.get("points") or {}).items()):
             L.append(f"| **tous** | {ap} | {fr(x['heures'])} | {fr(x['pertes_pct'])} % | {x['coupures']} | {fr(x['coupures_h'])} |")
-    L += ["", "## Coupures (7 jours, regroupées)", ""]
+    L += ["", "## Coupures (" + (an.get("periode_titre") or "7 jours") + ", regroupées)", ""]
     L += lignes_coupures(an.get("evenements") or [])
     w = an.get("wifi") or {}
     L += ["", "## Canaux", "", f"Zigbee : canal {w.get('zigbee') or '?'} · canaux 2,4 GHz conseillés (du meilleur au moins bon) : "

@@ -18,6 +18,8 @@ import struct
 import threading
 import time
 import traceback
+
+import remise  # noqa: E402 — date de la remise à zéro (0.12.14)
 import urllib.error
 import urllib.request
 
@@ -577,13 +579,14 @@ def lqi_stats(lqi_h, t, duree=86400):
 
 def analyser(etat, t, conf=None, usb3=None, connecte=None, erreur=None):
     conf = conf or {}
+    deb = remise.debut(t, GARDE_S)            # 0.12.14 : 7 jours, ou depuis la remise à zéro si elle est plus récente
     carte = (etat.get("carte") or {}).get("noeuds") or {}
     sante = (etat.get("sante") or {}).get("appareils") or {}
     apps = []
     for nom, a in sorted(etat["appareils"].items()):
         if not a.get("type") or a.get("desactive"):
             continue
-        n7, d7 = _coupures(a["transitions"], t, t - GARDE_S)
+        n7, d7 = _coupures(a["transitions"], t, deb)
         n24, _ = _coupures(a["transitions"], t, t - 86400)
         mn, moy = lqi_stats(a["lqi_h"], t)
         mn7, moy7 = lqi_stats(a["lqi_h"], t, GARDE_S)
@@ -593,25 +596,27 @@ def analyser(etat, t, conf=None, usb3=None, connecte=None, erreur=None):
                      "alimentation": a.get("alimentation"), "dispo": a.get("dispo"), "dernier": a.get("dernier"),
                      "lqi": a.get("lqi"), "lqi_min_24h": mn, "lqi_moy_24h": moy, "lqi_min_7j": mn7, "lqi_moy_7j": moy7,
                      "batterie": a.get("batterie"), "batterie_basse": a.get("batterie_basse"), "coupures_24h": n24, "coupures_7j": n7,
-                     "hors_ligne_7j_s": d7, "echecs_7j": len(a["echecs"]), "dernier_echec": (a["echecs"][-1] if a["echecs"] else None),
+                     "hors_ligne_7j_s": d7, "echecs_7j": len([x for x in a["echecs"] if x[0] > deb]), "dernier_echec": (a["echecs"][-1] if a["echecs"] else None),
                      "interview": a.get("interview"), "parent": c.get("parent"), "lqi_parent": c.get("lqi_parent"),
                      "profondeur": c.get("profondeur"), "enfants": c.get("enfants"), "departs": s.get("leave"), "changements_adresse": s.get("nwk")})
     p = etat.get("pont") or {}
     statuts = []
     for topic, s in sorted(etat["statuts"].items()):
-        n7, d7 = _coupures(s["transitions"], t, t - GARDE_S)
+        n7, d7 = _coupures(s["transitions"], t, deb)
         statuts.append({"sujet": topic, "etat": s["etat"], "depuis": s.get("depuis"), "coupures_7j": n7, "hors_ligne_7j_s": d7,
                         "coupures_24h": _coupures(s["transitions"], t, t - 86400)[0]})
     an = {"maj": t, "connecte": connecte, "erreur": erreur, "base_topic": conf.get("base_topic"),
+          "periode": remise.periode(t, GARDE_S), "periode_titre": remise.titre(t, GARDE_S),
           "pont": {"etat": p.get("etat"), "version": p.get("version"), "coordinateur": p.get("coordinateur"), "firmware": p.get("firmware"),
                    "canal": p.get("canal") or conf.get("canal"), "puissance": p.get("puissance") or conf.get("puissance"),
                    "adaptateur": conf.get("adaptateur"), "permit_join": p.get("permit_join"), "disponibilite": p.get("dispo_actif"),
-                   "redemarrages_7j": len([x for x in etat["pont_etats"] if x[1] == "online" and x[0] > t - GARDE_S]),
-                   "pannes_7j": len([x for x in etat["pont_etats"] if x[1] == "offline" and x[0] > t - GARDE_S]),
-                   "erreurs_adaptateur_7j": len(etat["echecs_pont"]), "derniere_erreur": (etat["echecs_pont"][-1] if etat["echecs_pont"] else None),
+                   "redemarrages_7j": len([x for x in etat["pont_etats"] if x[1] == "online" and x[0] > deb]),
+                   "pannes_7j": len([x for x in etat["pont_etats"] if x[1] == "offline" and x[0] > deb]),
+                   "erreurs_adaptateur_7j": len([x for x in etat["echecs_pont"] if x[0] > deb]),
+                   "derniere_erreur": next((x for x in reversed(etat["echecs_pont"]) if x[0] > deb), None),
                    "redemarrage_requis": p.get("redemarrage_requis")},
           "broker": dict({k: v for k, v in (etat.get("broker") or {}).items() if k != "uptime_t"},
-                         redemarrages_7j=len(etat.get("broker_redemarrages") or [])),
+                         redemarrages_7j=len([x for x in etat.get("broker_redemarrages") or [] if x > deb])),
           "appareils": apps, "statuts": statuts,
           "carte_t": (etat.get("carte") or {}).get("t"), "carte_en_cours": bool(etat.get("carte_demandee")),
           "usb3": usb3 or [], "sante_t": (etat.get("sante") or {}).get("t"),
@@ -670,12 +675,13 @@ def recommandations(an):
         dire("info", f"Broker MQTT injoignable : {an['erreur']}")
         return rec
     p, r, apps = an["pont"], an["resume"], an["appareils"]
+    per = an.get("periode") or "en 7 jours"
     if p.get("etat") == "offline":
         dire("important", "Zigbee2MQTT est arrêté (pont hors ligne) : aucun appareil Zigbee ne répond.")
     if p.get("pannes_7j", 0) >= 2:
-        dire("important", f"Zigbee2MQTT s'est arrêté {p['pannes_7j']} fois en 7 jours : voir son journal (adaptateur USB, mémoire).")
+        dire("important", f"Zigbee2MQTT s'est arrêté {p['pannes_7j']} fois {per} : voir son journal (adaptateur USB, mémoire).")
     if p.get("erreurs_adaptateur_7j", 0) >= 3:
-        dire("important", f"{p['erreurs_adaptateur_7j']} erreurs de l'adaptateur Zigbee en 7 jours (dernière : « {p['derniere_erreur'][1][:90]} ») : "
+        dire("important", f"{p['erreurs_adaptateur_7j']} erreurs de l'adaptateur Zigbee {per} (dernière : « {p['derniere_erreur'][1][:90]} ») : "
                           "câble / port USB, rallonge USB 2, alimentation du Pi.")
     if p.get("redemarrage_requis"):
         dire("conseil", "Zigbee2MQTT demande un redémarrage pour appliquer un réglage.")
@@ -698,12 +704,12 @@ def recommandations(an):
         if a["coupures_7j"] >= 3 and a["dispo"] != "offline":
             lien = f", liaison {a['lqi_moy_24h']}/255" if a["lqi_moy_24h"] is not None else ""
             par = f" via « {a['parent']} »" if a.get("parent") else ""
-            dire("conseil", f"« {a['nom']} » a décroché {a['coupures_7j']} fois en 7 jours ({_duree(a['hors_ligne_7j_s'])} hors ligne{lien}{par}) : "
+            dire("conseil", f"« {a['nom']} » a décroché {a['coupures_7j']} fois {per} ({_duree(a['hors_ligne_7j_s'])} hors ligne{lien}{par}) : "
                             + ("ajouter un routeur Zigbee (prise connectée Zigbee) à mi-chemin." if _faible(a) else
                                "liaison correcte : pile, ou routeur parent instable."))
     for a in sorted(apps, key=lambda a: -a["echecs_7j"]):
         if a["echecs_7j"] >= 5:
-            dire("conseil", f"« {a['nom']} » : {a['echecs_7j']} commandes non délivrées en 7 jours"
+            dire("conseil", f"« {a['nom']} » : {a['echecs_7j']} commandes non délivrées {per}"
                             + (f" (parent « {a['parent']} », liaison {a['lqi_parent']})" if a.get("parent") else "") + ".")
     tr = an.get("trafic") or {}
     if tr.get("mesure_h", 0) >= 1:
@@ -744,7 +750,7 @@ def recommandations(an):
                         "Éloigne la clé Zigbee avec une rallonge USB 2 (50 cm à 1 m), loin du disque et du Pi.")
     b = an.get("broker") or {}
     if b.get("redemarrages_7j"):
-        dire("info", f"Le broker MQTT a redémarré {b['redemarrages_7j']} fois en 7 jours.")
+        dire("info", f"Le broker MQTT a redémarré {b['redemarrages_7j']} fois {per}.")
     try:
         if int(b.get("publish/messages/dropped") or 0) > 100:
             dire("conseil", f"Le broker MQTT a perdu {b['publish/messages/dropped']} messages depuis son démarrage (client trop lent ou file pleine).")
@@ -752,7 +758,7 @@ def recommandations(an):
         pass
     for s in an.get("statuts") or []:
         if s["coupures_7j"] >= 5:
-            dire("conseil", f"« {s['sujet']} » est passé hors ligne {s['coupures_7j']} fois en 7 jours ({_duree(s['hors_ligne_7j_s'])}).")
+            dire("conseil", f"« {s['sujet']} » est passé hors ligne {s['coupures_7j']} fois {per} ({_duree(s['hors_ligne_7j_s'])}).")
         elif s["etat"] == "offline":
             dire("conseil", f"« {s['sujet']} » est hors ligne depuis {_duree(an['maj'] - (s['depuis'] or an['maj']))}.")
     return rec

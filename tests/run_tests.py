@@ -1401,7 +1401,7 @@ server.rendre()
 
 
 # ───────── 0.12.7 : opérations en tâche de fond suivies par l'interface, durées des étapes, diagnostics bornés ─────────
-ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.13", "0.12.13 : version")
+ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.14", "0.12.14 : version")
 _vrai_export = server.ACTIONS["/api/export"]
 _feu = threading.Event()
 def _faux_export(body):
@@ -1798,6 +1798,65 @@ sync._call = lambda url, **k: {"status": 200, "text": "s6-rc: info: service x su
 _r = sync.collect_errors(pathlib.Path(tempfile.mkdtemp()), why=[])
 ok("0 gardées" in _r and "# Exemple de ligne lue : foo bar" in _r, "0.12.13 : format inconnu → exemples de lignes dans l'en-tête")
 sync._call, sync.HAWebSocket = _old_call, _old_ws
+
+
+# 0.12.14 : point d'accès câblé (Wi-Fi de la box coupé) — il est relié à la box par câble, le répéteur qui garde les MAC le répète
+_pW = {p["ip"]: p for p in _dW["points_acces"]}
+ok(_pW["192.168.1.253"]["cable"] and not _pW["192.168.1.10"]["cable"] and _pW["192.168.1.10"]["via"] == _apW["cle"]
+   and _pW["192.168.1.10"]["via_nom"] == _apW["nom"],
+   "0.12.14 : Wi-Fi de la box coupé → point d'accès câblé, l'autre répéteur le répète")
+_dWn = reseau.deduire(_ARPw, "192.168.1.1", _HAw, {}, {"192.168.1.253": {"friendlyName": "WPS Access Point", "manufacturer": "", "modelName": "Wi-Fi Protected Setup Router"}},
+                      {}, {"192.168.1.10": "TP-Link RE450"}, _ptsW, _fab, ssids_ha=["MaisonWifi"])
+_apn = next(a for a in _dWn["appareils"] if a["ip"] == "192.168.1.253")
+ok(_apn["nom"] == "Point d'accès BrosTrend" and _apn["role"] == "repeteur", "0.12.14 : « WPS Access Point » nommé d'après son fabricant")
+_paC = [{"cle": "box", "nom": "Box", "role": "box", "clients": [], "stat": {}},
+        {"cle": "ap", "nom": "Point d'accès BrosTrend", "role": "repeteur", "cable": True, "via": "box", "clients": ["tv"], "stat": {"pertes_pct": 3, "coupures": 4, "mesures": 900}},
+        {"cle": "rep", "nom": "WA850RE", "role": "repeteur", "via": "ap", "traduit_mac": True, "clients": [], "stat": {"pertes_pct": 4, "coupures": 1, "mesures": 900}}]
+_rC = " | ".join(r["texte"] for r in reseau.recommandations({"points_acces": _paC, "decouverte": 1, "periode": "depuis la remise à zéro du 28/12 20:15",
+    "appareils": [{"nom": "Télé salon", "role": "appareil", "via": "tv_ap", "domaines": ["samsungtv"], "stat": {}}, 
+                  {"nom": "Télé chambre", "role": "appareil", "via": "ap", "via_nom": "Point d'accès BrosTrend", "domaines": ["samsungtv"], "stat": {}}],
+    "bilan_7j": {"repeteurs": {"WA850RE": 4}, "wifi": 3}, "changements_canal": [[1, "x", 1, 11]],
+    "saturation": {"latence": {"WA850RE": {"liaison": {"part_lente_pct": 20, "latence_mediane_ms": 9, "pire_heure": 16, "pire_heure_ms": 40}},
+                               "Ancien répéteur": {"liaison": {"part_lente_pct": 30, "latence_mediane_ms": 9, "pire_heure": 16, "pire_heure_ms": 40}}}}}))
+ok("relié à la box par câble : ce n'est pas le Wi-Fi" in _rC and "Le relier à « Point d'accès BrosTrend » par câble" in _rC
+   and "Liaison « WA850RE » ↔ « Point d'accès BrosTrend » encombrée" in _rC and "Ancien répéteur" not in _rC
+   and "« Télé chambre » passe par « Point d'accès BrosTrend », relié à la box par câble" in _rC
+   and "déjà relié à la box par câble : vérifie qu'il garde un canal FIXE" in _rC and "depuis la remise à zéro du 28/12 20:15" in _rC
+   and "couper le Wi-Fi de la box" not in _rC,
+   "0.12.14 : conseils adaptés au point d'accès câblé (pas de « saut Wi-Fi », répéteur relié à lui, période de la remise)")
+# 0.12.14 : remise à zéro
+import remise  # noqa: E402
+_t0 = _time.time()
+ok(remise.date() is None and remise.periode(_t0) == "en 7 jours" and remise.debut(_t0) == _t0 - 7 * 86400, "0.12.14 : sans remise à zéro, 7 jours")
+_dg = reseau.Diagnostic()
+_dg.etat.update(vus={"1.2.3.4": "aa"}, changements_canal=[[1, "b", 5, 9]], changements_ip=[[1, "r", "a", "b"]], methodes={"k": {"methode": "aucune"}},
+                debit=[{"t": 1, "mbps": 80}], cameras_memo={"c": 1}, arp={"192.168.1.5": "aa:bb"})
+_dg.mesures = {"k": {"pannes": [[1, 2]]}}
+_dg.choix = {"appareils": {"k": {"nom": "Mon répéteur"}}, "bssid": {}}
+_dg.remettre_a_zero()
+ok(not _dg.mesures and "vus" not in _dg.etat and "changements_canal" not in _dg.etat and "methodes" not in _dg.etat
+   and _dg.etat["debit"] and _dg.etat["cameras_memo"] and _dg.choix["appareils"]["k"]["nom"] == "Mon répéteur"
+   and _dg.etat["arp_avant"] == ["192.168.1.5"], "0.12.14 : remise à zéro du Wi-Fi (historique effacé, réglages et débit gardés)")
+remise.noter(_t0 - 3600)
+ok(remise.periode(_t0).startswith("depuis la remise à zéro du ") and remise.debut(_t0) == _t0 - 3600 and remise.titre(_t0).startswith("depuis le "),
+   "0.12.14 : période « depuis la remise à zéro »")
+_infR = {"a": {"nom": "Badge", "transport": "wifi", "integration": "esphome"}, "b": {"nom": "Fenêtre WC", "transport": "zigbee", "integration": "mqtt"}}
+_epsR = {"a": [(_t0 - 5 * 86400 + i * 600, _t0 - 5 * 86400 + i * 600 + 60) for i in range(40)] + [(_t0 - 1800, _t0 - 1700)],
+         "b": [(_t0 - 6 * 86400, None)]}
+_afR = fiabilite.analyser(_infR, _epsR, _t0, [], debut=remise.active(_t0))
+_faR = {a["nom"]: a for a in _afR["appareils"]}
+ok(_faR["Badge"]["coupures"] == 1 and _faR["Fenêtre WC"]["en_cours_depuis"] == _t0 - 6 * 86400 and _faR["Fenêtre WC"]["duree_s"] <= 3601
+   and _afR["periode"].startswith("depuis la remise") and _afR["jours"] < 1,
+   "0.12.14 : fiabilité comptée depuis la remise (panne en cours : vraie date de début gardée)")
+_ezR = {"appareils": {"L": {"type": "Router", "transitions": [[_t0 - 3 * 86400, "offline"], [_t0 - 3 * 86400 + 60, "online"]],
+                            "echecs": [[_t0 - 2 * 86400, "x"], [_t0 - 60, "y"]], "lqi_h": {}, "dispo": "online"}},
+        "statuts": {"cuisine_detecteur/status": {"etat": "online", "transitions": [[_t0 - 86400, "offline"], [_t0 - 86000, "online"], [_t0 - 600, "offline"], [_t0 - 500, "online"]]}},
+        "pont_etats": [], "echecs_pont": [], "broker_redemarrages": [_t0 - 86400]}
+_azR = zigbee.analyser(_ezR, _t0)
+ok(_azR["appareils"][0]["coupures_7j"] == 0 and _azR["appareils"][0]["echecs_7j"] == 1 and _azR["statuts"][0]["coupures_7j"] == 1
+   and _azR["broker"]["redemarrages_7j"] == 0 and _azR["periode"].startswith("depuis la remise"),
+   "0.12.14 : Zigbee / MQTT comptés depuis la remise à zéro")
+remise._fichier().unlink()
 
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)

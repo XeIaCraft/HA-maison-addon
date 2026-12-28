@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import carte
 import charge
 import fiabilite
+import remise
 import reseau
 import sync
 import zigbee
@@ -157,12 +158,36 @@ RESEAU = {
     "/api/zigbee/carte": lambda body: zigbee.ZB.demander_carte(),
     "/api/fiabilite/calculer": lambda body: fiabilite.FIAB.lancer(),
     "/api/carte/positions": lambda body: carte.CARTE.enregistrer(body),
+    "/api/remise": lambda body: remise_a_zero(body),
 }
 NIVEAUX = {"important": 0, "conseil": 1, "info": 2}
 
 
 def _actif(nom):
     return bool(sync.options().get(nom, True))
+
+
+def remise_a_zero(body):
+    """0.12.14 : « Repartir de zéro » après un changement du réseau (28/12 : point d'accès câblé, répéteur déplacé).
+    Les compteurs des 7 derniers jours décrivaient l'ancien réseau. Réglages (noms, rôles, carte, test de débit) gardés."""
+    t = remise.noter()
+    faits = []
+    if _actif("reseau_diagnostic"):
+        reseau.DIAG.remettre_a_zero()
+        faits.append("Wi-Fi (coupures, canaux, adresses, pertes par point d'accès)")
+    if _actif("zigbee_diagnostic"):
+        faits.append("Zigbee / MQTT (coupures, échecs d'envoi)")
+    if _actif("fiabilite_diagnostic"):
+        fiabilite.FIAB.lancer()
+        faits.append("fiabilité (historique de HA compté à partir de maintenant)")
+    ha = ""
+    r = sync._call(f"http://supervisor/core/api/states/{remise.ENTITE_HA}")
+    if r and r.get("status") == 200:
+        r2 = sync._call("http://supervisor/core/api/services/input_button/press", "POST", {"entity_id": remise.ENTITE_HA})
+        ha = (" Compteurs d'alertes de HA (coupures du jour et d'hier, réparations du jour) remis à zéro aussi."
+              if r2 and r2.get("status") == 200 else " ⚠️ Compteurs d'alertes de HA : appui refusé (" + str((r2 or {}).get("status")) + ").")
+    return {"message": f"🧹 Remise à zéro du {remise.heure(t)} : " + ", ".join(faits) + "." + ha
+                       + " Tes réglages sont gardés ; les conclusions se refont au fil des mesures (compte quelques heures)."}
 
 
 def lecture_reseau():
@@ -234,7 +259,7 @@ def apercu():
     deb = (r.get("debit") or [])[-1:] if not r.get("desactive") else []
     pa = [{"nom": p.get("nom"), "role": p.get("role"), "clients": len(p.get("clients") or []), "stat": p.get("stat")}
           for p in r.get("points_acces") or []]
-    return {"recommandations": rec,
+    return {"recommandations": rec, "remise": remise.active(time.time()), "periode_titre": remise.titre(time.time()),
             "reseau": None if r.get("desactive") else {"internet": r.get("internet"), "bilan_7j": r.get("bilan_7j"), "points_acces": pa,
                                                        "decouverte": r.get("decouverte"), "debit": deb[0] if deb else None,
                                                        "faibles": [a["nom"] for a in r.get("appareils") or []
