@@ -1115,6 +1115,10 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
     traducteurs = {a["mac"] for a in aps if a["role"] == "repeteur" and a["mac"] in partagees}
     non_traducteurs = [a for a in aps if a["role"] == "repeteur" and a["mac"] not in partagees]
     par_mac_rep = {a["mac"]: a for a in aps if a["role"] == "repeteur"}
+    # 0.12.13 : Wi-Fi de la box COUPÉ (28/12 : BrosTrend en point d'accès câblé, box sans Wi-Fi) — la box n'émet plus le réseau
+    # de la maison, un autre point d'accès oui, et un seul garde les MAC → les appareils qui gardent leur MAC passent par lui.
+    emet = {aps_bssid.get(p["bssid"]) for p in points if est_maison(p.get("ssid"), maison)} - {None}
+    seul_ap = non_traducteurs[0] if (box and emet and box["cle"] not in emet and len(non_traducteurs) == 1) else None
     for a in apps:
         if a["role"] == "box" or a.get("virtuel"):
             continue
@@ -1133,6 +1137,9 @@ def deduire(arp, passerelle, ha, choix, ssdp_info, dns, pages, points, fab, ssid
             a["via"], a["raison_via"] = par_mac_rep[a["mac"]]["cle"], "sa MAC est remplacée par celle du répéteur"
         elif a["mac_reelle"] and a["mac_reelle"] != a["mac"]:
             a["via"], a["raison_via"] = f"mac:{a['mac']}", "sa vraie MAC (connue de HA) est remplacée : il passe par un répéteur"
+        elif seul_ap:
+            a["via"], a["raison_via"] = seul_ap["cle"], (f"Wi-Fi de la box coupé : « {seul_ap['nom']} » est le seul point d'accès qui garde "
+                                                         "les MAC (sauf appareil branché par câble sur la box)")
         elif traducteurs and not non_traducteurs:
             a["via"], a["raison_via"] = (box or {}).get("cle"), "garde sa propre MAC alors que les répéteurs la remplacent : box (Wi-Fi ou câble)"
         elif traducteurs:
@@ -1726,9 +1733,17 @@ def recommandations(an):
         c = w["meilleurs_canaux"]
         genes = [str(k) for k in range(1, 14) if chevauche_zigbee(k, z)]
         zig = (f" ; le Zigbee (son canal {z}, numéroté à part du Wi-Fi) recouvre le canal Wi-Fi " + " et ".join(genes) + ", évité") if z and genes else ""
-        dire("info", f"Pour un point d'accès que tu règles toi-même (répéteur relié par câble) : canal Wi-Fi {c[0]} en 2,4 GHz"
-             + (f", et {c[1]} pour le deuxième" if len(c) > 1 else "") + " (moins de voisins" + zig
-             + "). Garde le MÊME nom de réseau et le MÊME mot de passe : les appareils se reconnecteront seuls.")
+        bons = sorted(k for k in canaux_maison if k in c[:2] and not chevauche_zigbee(k, z))
+        if bons and all(not chevauche_zigbee(k, z) for k in canaux_maison):
+            # 0.12.13 : le réseau de la maison est déjà sur un des meilleurs canaux (28/12 : BrosTrend réglé sur 11) → le dire
+            dire("info", f"Canal 2,4 GHz de la maison : {', '.join(map(str, bons))}, l'un des meilleurs ici (moins de voisins{zig}). "
+                 "Largeur conseillée : 20 MHz en 2,4 GHz (40 MHz y gêne les voisins et le Zigbee, et les petits appareils comme les "
+                 "ESP32 s'y accrochent moins bien), 80 MHz en 5 GHz.")
+        else:
+            dire("info", f"Pour un point d'accès que tu règles toi-même (répéteur relié par câble) : canal Wi-Fi {c[0]} en 2,4 GHz"
+                 + (f", et {c[1]} pour le deuxième" if len(c) > 1 else "") + " (moins de voisins" + zig
+                 + "), largeur 20 MHz (80 MHz en 5 GHz). Garde le MÊME nom de réseau et le MÊME mot de passe : les appareils se "
+                 "reconnecteront seuls.")
     d = [x for x in an.get("debit") or [] if x.get("mbps") is not None]
     if d:
         der = d[-1]
@@ -1912,7 +1927,9 @@ class Diagnostic:
             if m:
                 if m.get("methode") == "absent" and not c.get("absent"):
                     chg[cle] = None                     # vu au balayage : de nouveau mesuré
-                elif now - m.get("t", now) > 7 * 86400:
+                elif now - m.get("t", now) > (86400 if m.get("methode") == "aucune" else 7 * 86400):
+                    # 0.12.13 : « ne se laisse pas mesurer » ré-essayé chaque JOUR (28/12 : la hotte classée ainsi pendant la bascule
+                    # du BrosTrend en point d'accès, alors qu'elle répond au ping)
                     perte = self.sonde.rafale(c["ip"])
                     chg[cle] = None if perte is not None and perte <= 20 else dict(m, t=now)
                 elif m.get("methode") == "tcp" and n >= 40 and pertes >= 90 and c["ip"] in presents:

@@ -1,3 +1,9 @@
+## 0.12.13
+- **BrosTrend en point d'accès, Wi-Fi de la box coupé (28/12).** Quand la box n'émet plus le réseau de la maison et qu'un seul point d'accès garde les MAC, les appareils qui gardent leur MAC sont rattachés à ce point d'accès, au lieu de « box, ou … ».
+- **Canal de la maison jugé.** Si le réseau est déjà sur l'un des meilleurs canaux (11 le 28/12), l'application le dit au lieu de conseiller un autre canal. Elle donne aussi la largeur : 20 MHz en 2,4 GHz, 80 MHz en 5 GHz.
+- **« Ne se laisse pas mesurer » réessayé chaque jour** (au lieu de chaque semaine). Le 28/12, la hotte avait été classée ainsi pendant la bascule.
+- **Journal de HA sous HA OS** : les lignes sans date (« WARNING (MainThread) [...] ») sont reconnues. Le 28/12, 5 000 lignes lues et 0 gardée. Si un format reste inconnu, trois lignes d'exemple (masquées) sont ajoutées dans l'en-tête.
+
 ## 0.12.12
 - **Journal d'erreurs : plus jamais vide sans explication.** Le 26/12, il est enfin arrivé, mais vide (0 ligne gardée, sans dire pourquoi). Maintenant :
   - une ligne d'en-tête dit d'où il vient et combien de lignes ont été lues et gardées ;

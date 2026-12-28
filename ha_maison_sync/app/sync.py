@@ -442,6 +442,8 @@ REGISTRY_KEEP = {
 HELPER_STORES = ["input_boolean", "input_select", "input_number", "input_text", "input_datetime", "input_button",
                  "counter", "timer", "schedule"]
 LOG_LEVEL = re.compile(r"^\d{4}-\d\d-\d\d[ T][\d:.]+\s+(\w+)")
+# 0.12.13 : journal du Supervisor sous HA OS = message seul, sans date (journald la garde à part) : « WARNING (MainThread) [x] … »
+LOG_LEVEL_NU = re.compile(r"^(ERROR|WARNING|CRITICAL|INFO|DEBUG)\s+\(")
 LOG_LEVEL_JOURNAL = re.compile(r"\d{4}-\d\d-\d\d[ T][\d:.]+\s+(ERROR|WARNING|CRITICAL|INFO|DEBUG)\b")  # ligne préfixée (journald)
 REDACT = [
     (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "<ip>"),
@@ -554,7 +556,7 @@ def filtrer_journal(text, n=6000):
     for line in text.splitlines()[-n:]:
         lues += 1
         line = ANSI.sub("", line)
-        m = LOG_LEVEL.match(line) or LOG_LEVEL_JOURNAL.search(line[:120])
+        m = LOG_LEVEL.match(line) or LOG_LEVEL_NU.match(line) or LOG_LEVEL_JOURNAL.search(line[:120])
         if m:
             on = m.group(1) in ("ERROR", "WARNING", "CRITICAL")
         if on:
@@ -562,6 +564,16 @@ def filtrer_journal(text, n=6000):
             if not scan_text(line):
                 keep.append(line)
     return keep, lues
+
+
+def exemples_journal(text, n=3):
+    """Quelques lignes lues (masquées, raccourcies) quand AUCUNE n'a été reconnue : pour voir le format du journal."""
+    out = []
+    for line in text.splitlines()[-200:]:
+        line = redact(ANSI.sub("", line)).strip()
+        if line and not scan_text(line):
+            out.append(line[:160])
+    return out[-n:]
 
 
 def collect_errors(cfg, max_lines=400, why=None):
@@ -613,6 +625,8 @@ def collect_errors(cfg, max_lines=400, why=None):
     if text:
         keep, lues = filtrer_journal(text)
         tete.append(f"# Source : {source} — {lues} lignes lues, {len(keep)} gardées (avertissements et erreurs, masqués)")
+        if not keep and lues:
+            tete += [f"# Exemple de ligne lue : {x}" for x in exemples_journal(text)]
     if sl is not None:
         sl = [x for x in (redact(ANSI.sub("", l)) for l in sl) if not scan_text(x)]
         tete.append(f"# Journal système de HA (Paramètres → Système → Journaux) : {sum(1 for l in sl if not l.startswith(' '))} entrée(s), "

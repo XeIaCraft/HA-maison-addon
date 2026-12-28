@@ -1401,7 +1401,7 @@ server.rendre()
 
 
 # ───────── 0.12.7 : opérations en tâche de fond suivies par l'interface, durées des étapes, diagnostics bornés ─────────
-ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.12", "0.12.12 : version")
+ok(yaml.safe_load((ROOT / "ha_maison_sync" / "config.yaml").read_text())["version"] == "0.12.13", "0.12.13 : version")
 _vrai_export = server.ACTIONS["/api/export"]
 _feu = threading.Event()
 def _faux_export(body):
@@ -1767,6 +1767,37 @@ ok(_chgE == {"d": None} and "b" in _dgE.cibles() and "d" in _dgE.cibles() and _d
    "0.12.12 : un ESPHome mal connecté reste mesuré au ping (ses coupures sont vraies)")
 ok(not reseau.nom_utile("34-cd-b0-12-34-56") and not reseau.nom_utile("34cdb0123456") and not reseau.nom_utile("192-168-1-2")
    and reseau.nom_utile("esp-ebus") and reseau.nom_utile("NSPanel"), "0.12.12 : un nom DNS qui n'est qu'une MAC ou une IP est ignoré")
+
+
+# 0.12.13 : Wi-Fi de la box coupé, un seul point d'accès qui garde les MAC → les appareils qui gardent leur MAC passent par lui
+_fab.table.update({"681579": "BrosTrend Technology LLC"})
+_ARPw = {"192.168.1.1": "aa:bb:cc:00:00:01", "192.168.1.253": "68:15:79:00:00:01",
+         "192.168.1.10": "50:c7:bf:11:11:11", "192.168.1.20": "50:c7:bf:11:11:11", "192.168.1.21": "50:c7:bf:11:11:11",
+         "192.168.1.40": "24:0a:c4:bb:bb:bb"}
+_ptsW = [{"bssid": "68:15:79:00:00:02", "ssid": "MaisonWifi", "frequence": 2462, "dbm": -40},
+         {"bssid": "aa:bb:cc:00:00:07", "ssid": "Invites", "frequence": 5180, "dbm": -40}]
+_HAw = [dict(_HA[2], ips=["192.168.1.40"])]
+_dW = reseau.deduire(_ARPw, "192.168.1.1", _HAw, {}, {}, {}, {"192.168.1.10": "TP-Link RE450", "192.168.1.253": "BrosTrend WiFi 6 Range Extender"},
+                     _ptsW, _fab, ssids_ha=["MaisonWifi"])
+_bW = {a["nom"]: a for a in _dW["appareils"]}
+_apW = next(a for a in _dW["appareils"] if a["ip"] == "192.168.1.253")
+ok(_apW["role"] == "repeteur" and _bW["Badge"]["via"] == _apW["cle"] and _bW["Badge"]["raison_via"].startswith("Wi-Fi de la box coupé"),
+   "0.12.13 : Wi-Fi de la box coupé → l'appareil qui garde sa MAC passe par le seul point d'accès qui la garde")
+_dW2 = reseau.deduire(_ARPw, "192.168.1.1", _HAw, {}, {}, {}, {"192.168.1.10": "TP-Link RE450", "192.168.1.253": "BrosTrend WiFi 6 Range Extender"},
+                      _ptsW + [{"bssid": "aa:bb:cc:00:00:02", "ssid": "MaisonWifi", "frequence": 2437, "dbm": -45}], _fab, ssids_ha=["MaisonWifi"])
+ok({a["nom"]: a for a in _dW2["appareils"]}["Badge"]["via"] is None, "0.12.13 : box qui émet encore le réseau de la maison → toujours « box ou … »")
+# 0.12.13 : journal du Supervisor sans date (« WARNING (MainThread) [x] … ») reconnu ; sinon, exemples de lignes dans l'en-tête
+_old_call, _old_ws = sync._call, sync.HAWebSocket
+class _KO2:
+    def __init__(self, timeout=20): raise OSError("refus")
+sync.HAWebSocket = _KO2
+sync._call = lambda url, **k: {"status": 200, "text": "INFO (MainThread) [a] b\nWARNING (MainThread) [c] d 10.0.0.5\n  suite\nINFO (MainThread) [e] f\n"}
+_r = sync.collect_errors(pathlib.Path(tempfile.mkdtemp()), why=[])
+ok("4 lignes lues, 2 gardées" in _r and "[c] d <ip>" in _r and "  suite" in _r, "0.12.13 : journal de HA OS sans date reconnu")
+sync._call = lambda url, **k: {"status": 200, "text": "s6-rc: info: service x successfully started\nfoo bar\n"}
+_r = sync.collect_errors(pathlib.Path(tempfile.mkdtemp()), why=[])
+ok("0 gardées" in _r and "# Exemple de ligne lue : foo bar" in _r, "0.12.13 : format inconnu → exemples de lignes dans l'en-tête")
+sync._call, sync.HAWebSocket = _old_call, _old_ws
 
 print("\nÉCHECS :", fails or "aucun")
 sys.exit(1 if fails else 0)
